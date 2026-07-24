@@ -410,7 +410,7 @@ proc tui-getch {{timeout -1}} {
                 set ch [read stdin 1]
                 if {$ch eq ""} break
                 append pasted $ch
-                if {[string match "*\x1b\[201~" $pasted]} {
+                if {[string range $pasted end-5 end] eq "\x1b\[201~"} {
                     set pasted [string range $pasted 0 end-6]
                     break
                 }
