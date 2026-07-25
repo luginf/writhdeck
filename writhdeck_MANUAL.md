@@ -134,7 +134,7 @@ All keyboard shortcuts are configurable via the `[keys]` section.
 
 All actions are rebindable. Use Tk key names (`Control-s`, `Alt-Return`, `F11`, etc.):
 
-`key_save` `key_close` `key_find` `key_replace` `key_goto` `key_open` `key_undo` `key_redo` `key_help` `key_toc` `key_toc_pinned` (default: `Control-Shift-F11`) `key_line_numbers` `key_fullscreen` `key_split` `key_split_focus` `key_workspace` (default: `F10`) `key_typewriter` `key_dark_toggle` `key_timer` (default: `Alt-t`)
+`key_save` `key_close` `key_find` `key_replace` `key_goto` `key_open` `key_undo` `key_redo` `key_help` `key_toc` `key_toc_pinned` (default: `Control-Shift-F11`) `key_toc_focus` (default: `Control-F11`) `key_line_numbers` `key_fullscreen` `key_split` `key_split_focus` `key_workspace` (default: `F10`) `key_typewriter` `key_dark_toggle` `key_timer` (default: `Alt-t`)
 
 ### `[profiles]`
 
@@ -312,6 +312,7 @@ Default mode, requires Tk.
 | Ctrl+Left / Ctrl+Right     | Jump to previous / next word                                            |
 | F11                        | Table of contents (popup, or toggles pinned panel if `toc_pinned = yes`) |
 | Shift+Ctrl+F11             | Toggle pinned table of contents panel (side panel instead of popup)    |
+| Ctrl+F11                   | Move focus into the pinned TOC panel, or back to the text (toggle; no-op when not pinned) |
 | F3                         | Toggle split view                                                       |
 | F4                         | Split view — cycle focus between panes                                  |
 | F10                        | Switch to second workspace (WS1/WS2); in split view: load WS2 into right pane |
@@ -630,7 +631,7 @@ Tous les raccourcis clavier sont configurables via la section `[keys]`.
 
 Toutes les actions sont reconfigurables. Utiliser les noms de touches Tk (`Control-s`, `Alt-Return`, `F11`, etc.) :
 
-`key_save` `key_close` `key_find` `key_replace` `key_goto` `key_open` `key_undo` `key_redo` `key_help` `key_toc` `key_toc_pinned` (défaut : `Control-Shift-F11`) `key_line_numbers` `key_fullscreen` `key_split` `key_split_focus` `key_workspace` (défaut : `F10`) `key_typewriter` `key_dark_toggle` `key_timer` (défaut : `Alt-t`)
+`key_save` `key_close` `key_find` `key_replace` `key_goto` `key_open` `key_undo` `key_redo` `key_help` `key_toc` `key_toc_pinned` (défaut : `Control-Shift-F11`) `key_toc_focus` (défaut : `Control-F11`) `key_line_numbers` `key_fullscreen` `key_split` `key_split_focus` `key_workspace` (défaut : `F10`) `key_typewriter` `key_dark_toggle` `key_timer` (défaut : `Alt-t`)
 
 ### `[profiles]`
 
@@ -810,6 +811,7 @@ Mode par défaut, nécessite Tk.
 | Ctrl+Left / Ctrl+Right     | Sauter au mot précédent / suivant                                               |
 | F11                        | Table des matières (popup, ou bascule le panneau ancré si `toc_pinned = yes`)   |
 | Maj+Ctrl+F11               | Basculer le panneau ancré de la table des matières (panneau latéral au lieu de popup) |
+| Ctrl+F11                   | Donner le focus au panneau ancré de la table des matières, ou le rendre au texte (bascule ; sans effet si non ancré) |
 | F3                         | Basculer la vue fractionnée                                                     |
 | F4                         | Vue fractionnée — cycle du focus entre les volets                               |
 | F10                        | Basculer le second espace de travail (ES1/ES2) ; en vue fractionnée : charge ES2 dans le volet droit |
