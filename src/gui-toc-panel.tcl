@@ -123,6 +123,7 @@ if {!$::no_gui} {
         bind .ed.toc.lst <Return>              toc-panel-jump
         bind .ed.toc.lst <$::cfg_key_toc>      toc-panel-close
         bind .ed.toc.lst <$::cfg_key_toc_pinned> toc-panel-close
+        bind .ed.toc.lst <$::cfg_key_toc_focus> toc-panel-focus-toggle
         bind .ed.toc.lst <Escape>              { focus $::toc_ed }
 
         set ::toc_panel_open 1
@@ -152,6 +153,20 @@ if {!$::no_gui} {
 
     proc toc-panel-toggle {} {
         if {$::toc_panel_open} { toc-panel-close } else { toc-panel-open }
+    }
+
+    # Moves focus into the pinned panel (capturing the editor pane it came
+    # from into ::toc_ed), or back out to that editor pane if focus is
+    # already in the panel. No-op when the panel isn't open/pinned (F11
+    # already gives direct focus to the popup TOC in that case).
+    proc toc-panel-focus-toggle {} {
+        if {!$::toc_panel_open} return
+        if {[focus] eq ".ed.toc.lst"} {
+            focus $::toc_ed
+        } else {
+            set ::toc_ed [active-ed]
+            focus .ed.toc.lst
+        }
     }
 
 }

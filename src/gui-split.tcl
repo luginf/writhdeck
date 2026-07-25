@@ -67,6 +67,7 @@ if {!$::no_gui} {
         }
         bind $t <$::cfg_key_toc>            { toc-show; break }
         bind $t <$::cfg_key_toc_pinned>     { if {[info procs toc-panel-toggle] ne ""} { toc-panel-toggle }; break }
+        bind $t <$::cfg_key_toc_focus>      { if {[info procs toc-panel-focus-toggle] ne ""} { toc-panel-focus-toggle }; break }
         bind $t <$::cfg_key_line_numbers>   { ln-toggle; break }
         bind $t <$::cfg_key_fullscreen>     { toggle-fullscreen; break }
         bind $t <$::cfg_key_split>          { split-toggle; break }
@@ -200,6 +201,7 @@ if {!$::no_gui} {
         bind .ed.pw.r.t <$::cfg_key_open>        { open-file-dialog; break }
         bind .ed.pw.r.t <$::cfg_key_toc>         { toc-show; break }
         bind .ed.pw.r.t <$::cfg_key_toc_pinned>  { if {[info procs toc-panel-toggle] ne ""} { toc-panel-toggle }; break }
+        bind .ed.pw.r.t <$::cfg_key_toc_focus>   { if {[info procs toc-panel-focus-toggle] ne ""} { toc-panel-focus-toggle }; break }
         bind .ed.pw.r.t <$::cfg_key_line_numbers> { ln-toggle; break }
         bind .ed.pw.r.t <$::cfg_key_fullscreen>  { toggle-fullscreen; break }
         bind .ed.pw.r.t <$::cfg_key_typewriter>  { typewriter-toggle; break }

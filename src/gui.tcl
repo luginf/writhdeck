@@ -2229,6 +2229,7 @@ proc toc-jump {w headings} {
 bind .ed.t <$::cfg_key_toc>          { toc-show;   break }
 if {[info procs toc-panel-toggle] ne ""} {
     bind .ed.t <$::cfg_key_toc_pinned>   { toc-panel-toggle; break }
+    bind .ed.t <$::cfg_key_toc_focus>    { toc-panel-focus-toggle; break }
 }
 bind .br.mid.lst <$::cfg_key_toc>   { br-toc-show; break }
 bind .ed.t <$::cfg_key_line_numbers> { ln-toggle;  break }

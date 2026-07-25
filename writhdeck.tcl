@@ -463,6 +463,7 @@ set ::cfg_key_select_all   "Control-a"
 set ::cfg_key_sticky_sel   "Control-k"
 set ::cfg_key_toc          "F11"
 set ::cfg_key_toc_pinned   "Control-Shift-F11"
+set ::cfg_key_toc_focus    "Control-F11"
 set ::cfg_key_line_numbers "Control-l"
 set ::cfg_key_redo         "Control-y"
 set ::cfg_key_typewriter   "Control-t"
@@ -818,6 +819,7 @@ proc ini-load {} {
                 key_sticky_sel   { set ::cfg_key_sticky_sel   $v }
                 key_toc          { set ::cfg_key_toc          $v }
                 key_toc_pinned   { set ::cfg_key_toc_pinned   $v }
+                key_toc_focus    { set ::cfg_key_toc_focus    $v }
                 key_line_numbers { set ::cfg_key_line_numbers $v }
                 key_redo         { set ::cfg_key_redo         $v }
                 key_typewriter   { set ::cfg_key_typewriter   $v }
@@ -984,6 +986,7 @@ proc ini-save {} {
     puts $fh "key_sticky_sel   = $::cfg_key_sticky_sel"
     puts $fh "key_toc          = $::cfg_key_toc"
     puts $fh "key_toc_pinned   = $::cfg_key_toc_pinned"
+    puts $fh "key_toc_focus    = $::cfg_key_toc_focus"
     puts $fh "key_line_numbers = $::cfg_key_line_numbers"
     puts $fh "key_redo         = $::cfg_key_redo"
     puts $fh "key_typewriter   = $::cfg_key_typewriter"
@@ -4793,6 +4796,7 @@ if {!$::no_gui} {
         bind .ed.toc.lst <Return>              toc-panel-jump
         bind .ed.toc.lst <$::cfg_key_toc>      toc-panel-close
         bind .ed.toc.lst <$::cfg_key_toc_pinned> toc-panel-close
+        bind .ed.toc.lst <$::cfg_key_toc_focus> toc-panel-focus-toggle
         bind .ed.toc.lst <Escape>              { focus $::toc_ed }
 
         set ::toc_panel_open 1
@@ -4822,6 +4826,20 @@ if {!$::no_gui} {
 
     proc toc-panel-toggle {} {
         if {$::toc_panel_open} { toc-panel-close } else { toc-panel-open }
+    }
+
+    # Moves focus into the pinned panel (capturing the editor pane it came
+    # from into ::toc_ed), or back out to that editor pane if focus is
+    # already in the panel. No-op when the panel isn't open/pinned (F11
+    # already gives direct focus to the popup TOC in that case).
+    proc toc-panel-focus-toggle {} {
+        if {!$::toc_panel_open} return
+        if {[focus] eq ".ed.toc.lst"} {
+            focus $::toc_ed
+        } else {
+            set ::toc_ed [active-ed]
+            focus .ed.toc.lst
+        }
     }
 
 }
@@ -4898,6 +4916,7 @@ if {!$::no_gui} {
         }
         bind $t <$::cfg_key_toc>            { toc-show; break }
         bind $t <$::cfg_key_toc_pinned>     { if {[info procs toc-panel-toggle] ne ""} { toc-panel-toggle }; break }
+        bind $t <$::cfg_key_toc_focus>      { if {[info procs toc-panel-focus-toggle] ne ""} { toc-panel-focus-toggle }; break }
         bind $t <$::cfg_key_line_numbers>   { ln-toggle; break }
         bind $t <$::cfg_key_fullscreen>     { toggle-fullscreen; break }
         bind $t <$::cfg_key_split>          { split-toggle; break }
@@ -5031,6 +5050,7 @@ if {!$::no_gui} {
         bind .ed.pw.r.t <$::cfg_key_open>        { open-file-dialog; break }
         bind .ed.pw.r.t <$::cfg_key_toc>         { toc-show; break }
         bind .ed.pw.r.t <$::cfg_key_toc_pinned>  { if {[info procs toc-panel-toggle] ne ""} { toc-panel-toggle }; break }
+        bind .ed.pw.r.t <$::cfg_key_toc_focus>   { if {[info procs toc-panel-focus-toggle] ne ""} { toc-panel-focus-toggle }; break }
         bind .ed.pw.r.t <$::cfg_key_line_numbers> { ln-toggle; break }
         bind .ed.pw.r.t <$::cfg_key_fullscreen>  { toggle-fullscreen; break }
         bind .ed.pw.r.t <$::cfg_key_typewriter>  { typewriter-toggle; break }
@@ -8289,6 +8309,7 @@ proc toc-jump {w headings} {
 bind .ed.t <$::cfg_key_toc>          { toc-show;   break }
 if {[info procs toc-panel-toggle] ne ""} {
     bind .ed.t <$::cfg_key_toc_pinned>   { toc-panel-toggle; break }
+    bind .ed.t <$::cfg_key_toc_focus>    { toc-panel-focus-toggle; break }
 }
 bind .br.mid.lst <$::cfg_key_toc>   { br-toc-show; break }
 bind .ed.t <$::cfg_key_line_numbers> { ln-toggle;  break }

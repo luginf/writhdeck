@@ -415,6 +415,7 @@ set ::cfg_key_select_all   "Control-a"
 set ::cfg_key_sticky_sel   "Control-k"
 set ::cfg_key_toc          "F11"
 set ::cfg_key_toc_pinned   "Control-Shift-F11"
+set ::cfg_key_toc_focus    "Control-F11"
 set ::cfg_key_line_numbers "Control-l"
 set ::cfg_key_redo         "Control-y"
 set ::cfg_key_typewriter   "Control-t"
@@ -770,6 +771,7 @@ proc ini-load {} {
                 key_sticky_sel   { set ::cfg_key_sticky_sel   $v }
                 key_toc          { set ::cfg_key_toc          $v }
                 key_toc_pinned   { set ::cfg_key_toc_pinned   $v }
+                key_toc_focus    { set ::cfg_key_toc_focus    $v }
                 key_line_numbers { set ::cfg_key_line_numbers $v }
                 key_redo         { set ::cfg_key_redo         $v }
                 key_typewriter   { set ::cfg_key_typewriter   $v }
@@ -936,6 +938,7 @@ proc ini-save {} {
     puts $fh "key_sticky_sel   = $::cfg_key_sticky_sel"
     puts $fh "key_toc          = $::cfg_key_toc"
     puts $fh "key_toc_pinned   = $::cfg_key_toc_pinned"
+    puts $fh "key_toc_focus    = $::cfg_key_toc_focus"
     puts $fh "key_line_numbers = $::cfg_key_line_numbers"
     puts $fh "key_redo         = $::cfg_key_redo"
     puts $fh "key_typewriter   = $::cfg_key_typewriter"
