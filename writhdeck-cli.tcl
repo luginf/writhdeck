@@ -29,7 +29,7 @@ _w=$(stty -g 2>/dev/null); trap '[ -n "$_w" ] && stty "$_w" 2>/dev/null' EXIT IN
 #
 # # # # # # # # # # # #
 
-set ::version          "v20260716"
+set ::version          "v20260811"
 
 # bail out immediately when invoked by bash tab-completion
 if {[info exists ::env(COMP_LINE)] || [info exists ::env(COMP_POINT)]} { exit 0 }
@@ -94,6 +94,15 @@ set ::tui_cmd_idx     0
 
 file mkdir $::DOCS_DIR_DEFAULT
 set ::STATE_FILE [file join $::DOCS_DIR_DEFAULT ".writhdeck.json"]
+# Portable override, same logic as ini-load (src/config.tcl): if the
+# LAUNCH directory ([pwd], not where the script lives) already has a
+# state file of that name, it entirely replaces the default one
+# (cursors, favorites, recent, daily stats) - full substitution, not a
+# merge. Reuses [file tail $::STATE_FILE] so it also matches WDECK.JSN
+# on DOS without a separate candidate list.
+set _local_state [file join [pwd] [file tail $::STATE_FILE]]
+if {[file exists $_local_state]} { set ::STATE_FILE $_local_state }
+unset _local_state
 set ::cursor_cache      {}
 set ::favorites_list    {}
 set ::recent_list       {}
@@ -124,75 +133,80 @@ proc state-parse-array {raw key} {
     return $result
 }
 
-proc state-load {} {
-    set ::cursor_cache   {}
-    set ::favorites_list {}
-    set ::recent_list    {}
-    set ::daily_data     {}
-    if {![file exists $::STATE_FILE]} { set ::state_cache_valid 1; return }
-    set fh [open $::STATE_FILE r]; chan configure $fh -encoding utf-8
-    set raw [read $fh]; close $fh
-    set ci [string first "\"cursors\"" $raw]
-    if {$ci >= 0} {
-        set ob [string first "\{" $raw $ci]
-        set cb [string first "\}" $raw [expr {$ob + 1}]]
-        if {$ob >= 0 && $cb >= 0} {
-            set sub [string range $raw [expr {$ob + 1}] [expr {$cb - 1}]]
-            set re {"((?:[^"\\]|\\.)*)"\s*:\s*\[(\d+)\s*,\s*(\d+)\]}
-            set start 0
-            while {[regexp -start $start $re $sub -> key cy cx]} {
-                set idx [string first "\"$key\"" $sub $start]
-                set start [expr {$idx + [string length $key] + 2}]
-                set key [string map [list {\\} "\\" {\"} "\""] $key]
-                dict set ::cursor_cache $key [list [expr {int($cy)}] [expr {int($cx)}]]
+# state-file-parse / state-file-write operate on an arbitrary path and return/take
+# a plain dict {cursors {...} favorites {...} recent {...} daily {...}} - no global
+# state touched. state-load/state-save (below) are thin wrappers around ::STATE_FILE;
+# the reconciliation tool (src/gui-reconcile.tcl) calls these directly to load/merge
+# two state files side by side without disturbing the live app's caches.
+proc state-file-parse {path} {
+    set cursors {}
+    set favorites {}
+    set recent {}
+    set daily {}
+    if {[file exists $path]} {
+        set fh [open $path r]; chan configure $fh -encoding utf-8
+        set raw [read $fh]; close $fh
+        set ci [string first "\"cursors\"" $raw]
+        if {$ci >= 0} {
+            set ob [string first "\{" $raw $ci]
+            set cb [string first "\}" $raw [expr {$ob + 1}]]
+            if {$ob >= 0 && $cb >= 0} {
+                set sub [string range $raw [expr {$ob + 1}] [expr {$cb - 1}]]
+                set re {"((?:[^"\\]|\\.)*)"\s*:\s*\[(\d+)\s*,\s*(\d+)\]}
+                set start 0
+                while {[regexp -start $start $re $sub -> key cy cx]} {
+                    set idx [string first "\"$key\"" $sub $start]
+                    set start [expr {$idx + [string length $key] + 2}]
+                    set key [string map [list {\\} "\\" {\"} "\""] $key]
+                    dict set cursors $key [list [expr {int($cy)}] [expr {int($cx)}]]
+                }
+            }
+        }
+        foreach p [state-parse-array $raw "favorites"] {
+            lappend favorites [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
+        }
+        foreach p [state-parse-array $raw "recent"] {
+            lappend recent [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
+        }
+        set new_cursors {}
+        dict for {k v} $cursors { dict set new_cursors [file normalize $k] $v }
+        set cursors $new_cursors
+        foreach item [state-parse-array $raw "daily"] {
+            set item [string map [list {\\} "\\" {\"} "\"" {\t} "\t"] $item]
+            set parts [split $item "\t"]
+            if {[llength $parts] >= 3} {
+                set fp [file normalize [lindex $parts 0]]
+                if {![dict exists $daily $fp]} { dict set daily $fp {} }
+                for {set i 1} {$i + 1 < [llength $parts]} {incr i 2} {
+                    set date [lindex $parts $i]
+                    set cnt  [lindex $parts [expr {$i + 1}]]
+                    dict set daily $fp $date [expr {int($cnt)}]
+                }
             }
         }
     }
-    foreach p [state-parse-array $raw "favorites"] {
-        lappend ::favorites_list [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
-    }
-    foreach p [state-parse-array $raw "recent"] {
-        lappend ::recent_list [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
-    }
-    set new_cache {}
-    dict for {k v} $::cursor_cache { dict set new_cache [file normalize $k] $v }
-    set ::cursor_cache $new_cache
-    foreach item [state-parse-array $raw "daily"] {
-        set item [string map [list {\\} "\\" {\"} "\"" {\t} "\t"] $item]
-        set parts [split $item "\t"]
-        if {[llength $parts] >= 3} {
-            set fp [file normalize [lindex $parts 0]]
-            if {![dict exists $::daily_data $fp]} { dict set ::daily_data $fp {} }
-            for {set i 1} {$i + 1 < [llength $parts]} {incr i 2} {
-                set date [lindex $parts $i]
-                set cnt  [lindex $parts [expr {$i + 1}]]
-                dict set ::daily_data $fp $date [expr {int($cnt)}]
-            }
-        }
-    }
-    set ::state_cache_valid 1
-    daily-cleanup
+    return [dict create cursors $cursors favorites $favorites recent $recent daily $daily]
 }
 
-proc state-save {} {
+proc state-file-write {path data} {
     set cp {}
-    dict for {k v} $::cursor_cache {
+    dict for {k v} [dict get $data cursors] {
         set ke [string map {\\ \\\\ \" \\\"} $k]
         lappend cp "\"$ke\":\[[lindex $v 0],[lindex $v 1]\]"
     }
     set fp {}
-    foreach p $::favorites_list { lappend fp "\"[string map {\\ \\\\ \" \\\"} $p]\"" }
+    foreach p [dict get $data favorites] { lappend fp "\"[string map {\\ \\\\ \" \\\"} $p]\"" }
     set rp {}
-    foreach p $::recent_list    { lappend rp "\"[string map {\\ \\\\ \" \\\"} $p]\"" }
+    foreach p [dict get $data recent]    { lappend rp "\"[string map {\\ \\\\ \" \\\"} $p]\"" }
     set dp {}
-    dict for {fpath fdata} $::daily_data {
+    dict for {fpath fdata} [dict get $data daily] {
         set entry [string map {\\ \\\\ \" \\\"} $fpath]
         dict for {date cnt} $fdata {
             append entry "\\t${date}\\t${cnt}"
         }
         lappend dp "\"${entry}\""
     }
-    set fh [open $::STATE_FILE w]; chan configure $fh -encoding utf-8
+    set fh [open $path w]; chan configure $fh -encoding utf-8
     puts $fh "\{"
     if {[llength $cp]} {
         puts $fh "\"cursors\":\{\n[join $cp ",\n"]\n\},"
@@ -216,6 +230,24 @@ proc state-save {} {
     }
     puts $fh "\}"
     close $fh
+}
+
+proc state-load {} {
+    set data [state-file-parse $::STATE_FILE]
+    set ::cursor_cache   [dict get $data cursors]
+    set ::favorites_list [dict get $data favorites]
+    set ::recent_list    [dict get $data recent]
+    set ::daily_data     [dict get $data daily]
+    set ::state_cache_valid 1
+    daily-cleanup
+}
+
+proc state-save {} {
+    state-file-write $::STATE_FILE [dict create \
+        cursors   $::cursor_cache \
+        favorites $::favorites_list \
+        recent    $::recent_list \
+        daily     $::daily_data]
 }
 
 proc cursor-get {filepath} {
@@ -1504,6 +1536,21 @@ proc br-filter-match {name} {
     if {$::br_type_filter eq ""} { return 1 }
     return [expr {[string first [string tolower $::br_type_filter] \
                                 [string tolower $name]] >= 0}]
+}
+
+# Navigation entries for a single directory: ".." (updir) + subfolders (dir)
+# + documents (file), in that order. Subfolder listing is skipped when
+# src/subdirs.tcl is absent or browser_subdirs is off (optional module, see
+# CLAUDE.browser.md); document filtering (browser_filter/browser_show_all) is
+# already applied by list-docs. Shared by tui-browser's single-folder nav
+# view and tui-open-dialog.
+proc nav-dir-entries {dir} {
+    set out [list [list updir [file dirname $dir] ".."]]
+    if {[info procs list-subdirs] ne "" && $::cfg_browser_subdirs} {
+        foreach d [list-subdirs $dir] { lappend out [list dir $dir $d] }
+    }
+    foreach f [list-docs $dir] { lappend out [list file $dir $f] }
+    return $out
 }
 
 proc br-dirs {} {
@@ -4032,12 +4079,13 @@ proc tui-browser {} {
         set shown {}
         if {$_subnav && $cwd ne ""} {
             lappend entries [list header $cwd ""]
-            lappend entries [list updir [file dirname $cwd] ".."]
-            foreach d [list-subdirs $cwd] { lappend entries [list dir $cwd $d] }
-            foreach f [list-docs $cwd] {
-                if {![br-filter-match $f]} continue
-                lappend entries [list file $cwd $f]
-                incr fcount
+            foreach e [nav-dir-entries $cwd] {
+                lassign $e etype edir ename
+                if {$etype eq "file"} {
+                    if {![br-filter-match $ename]} continue
+                    incr fcount
+                }
+                lappend entries $e
             }
         } else {
             foreach dir [br-dirs] {
@@ -4156,6 +4204,11 @@ proc tui-browser {} {
         }
         set cfi [expr {$nf > 0 ? [lindex $fidx $sel] : -1}]
         set ctype [expr {$cfi >= 0 ? [lindex [lindex $entries $cfi] 0] : ""}]
+        if {$key eq $::cfg_tui_open} {
+            set _picked [tui-open-dialog $rows $cols [tui-active-dir $entries $cfi]]
+            if {$_picked ne ""} { return $_picked }
+            continue
+        }
         switch -- $key {
             q - "\x11" {
                 lassign [tui-size] rows cols
@@ -4402,6 +4455,88 @@ proc tui-toc {lines rows cols {cy 1} {filepath ""}} {
             END      { set sel [expr {$nh-1}] }
             ENTER    { if {$filepath ne ""} { dict set ::session_headings $filepath $sel }
                        return [lindex $headings $sel] }
+        }
+    }
+}
+
+# Floating "open file" picker, drawn as a bordered box over the editor's
+# current screen content (does not clear it) - the caller is responsible for
+# a full clear + forced redraw once this returns, to erase the box (same
+# pattern already used after s/w/a/y in tui-editor's command mode). Navigates
+# the filesystem freely from $start (default ::DOCS_DIR_DEFAULT), reusing
+# nav-dir-entries (src/common.tcl). Returns an absolute file path, or ""
+# if cancelled (ESC/q).
+proc tui-open-dialog {rows cols {start ""}} {
+    set dir [file normalize [expr {$start ne "" ? $start : $::DOCS_DIR_DEFAULT}]]
+    set bw [expr {max(20, min(56, $cols-4))}]
+    if {$bw > $cols} { set bw $cols }
+    set bh [expr {max(6, min(18, $rows-4))}]
+    if {$bh > $rows} { set bh $rows }
+    set top    [expr {max(0, ($rows-$bh)/2)}]
+    set left   [expr {max(0, ($cols-$bw)/2)}]
+    set usable [expr {$bh-2}]
+    set sel 0; set scroll 0
+    while 1 {
+        set entries [nav-dir-entries $dir]
+        set n [llength $entries]
+        set sel [expr {max(0,min($sel,$n-1))}]
+        if {$sel < $scroll}            { set scroll $sel }
+        if {$sel >= $scroll + $usable} { set scroll [expr {$sel - $usable + 1}] }
+        if {$scroll < 0} { set scroll 0 }
+
+        set disp  [string map [list $::HOME_DIR ~] $dir]
+        set avail [expr {$bw-4}]
+        if {[string length $disp] > $avail} {
+            set disp "...[string range $disp [expr {[string length $disp]-$avail+3}] end]"
+        }
+        set title " $disp "
+        set fill [expr {$bw-2-[string length $title]}]
+        if {$fill < 0} { set title [string range $title 0 [expr {$bw-3}]]; set fill 0 }
+        tui-move $top $left
+        puts -nonewline "\u250c$title[string repeat \u2500 $fill]\u2510"
+
+        for {set i 0} {$i < $usable} {incr i} {
+            set idx [expr {$scroll+$i}]
+            tui-move [expr {$top+1+$i}] $left
+            puts -nonewline "\u2502"
+            if {$idx < $n} {
+                lassign [lindex $entries $idx] etype edir ename
+                set edisp [expr {$etype eq "updir" ? ".." : ($etype eq "dir" ? "${ename}/" : $ename)}]
+                set row " [string range $edisp 0 [expr {$bw-4}]]"
+                append row [string repeat " " [expr {max(0,$bw-2-[string length $row])}]]
+                if {$idx == $sel} { tui-attr reverse }
+                puts -nonewline $row
+                if {$idx == $sel} { tui-attr off }
+            } else {
+                puts -nonewline [string repeat " " [expr {$bw-2}]]
+            }
+            puts -nonewline "\u2502"
+        }
+        tui-move [expr {$top+$bh-1}] $left
+        puts -nonewline "\u2514[string repeat \u2500 [expr {$bw-2}]]\u2518"
+        tui-bar [expr {$rows-1}] "  ENTER open   BACKSPACE up   ESC cancel" "" $cols
+        flush stdout
+
+        set key [tui-getch]
+        switch -- $key {
+            ESC - q  { return "" }
+            UP - k   { if {$sel > 0} { incr sel -1 } }
+            DOWN - j { if {$sel < $n-1} { incr sel 1 } }
+            HOME     { set sel 0 }
+            END      { set sel [expr {max(0,$n-1)}] }
+            BACKSPACE - LEFT {
+                set dir [file dirname $dir]; set sel 0; set scroll 0
+            }
+            ENTER {
+                lassign [lindex $entries $sel] etype edir ename
+                if {$etype eq "updir"} {
+                    set dir [file dirname $dir]; set sel 0; set scroll 0
+                } elseif {$etype eq "dir"} {
+                    set dir [file normalize [file join $edir $ename]]; set sel 0; set scroll 0
+                } else {
+                    return [file join $edir $ename]
+                }
+            }
         }
     }
 }
@@ -5303,14 +5438,23 @@ proc tui-editor {filepath {init_state {}}} {
                         }
                     }
                 } elseif {$key eq $::cfg_tui_open} {
-                    set _rsl [expr {$_fswap==2 ? $lines : $split_r_lines}]
-                    set _rsd [expr {$_fswap==2 ? $dirty : $split_r_dirty}]
-                    set _rsf [expr {$_fswap==2 ? $filepath : $split_r_fp}]
-                    tui-split-save-right $split $::ws_n $_rsl $_rsd $_rsf
-                    if {$filepath ne "" && !$readonly} { tui-save-file $filepath $lines; daily-update $wc_cached; cursor-put $filepath $cy $cx }
-                    set ::session_file ""; set dirty 0
-                    if {$::ws_n == 2} { return "__ws2_open__" }
-                    return
+                    lassign [tui-size] rows cols
+                    set _start [expr {$filepath ne "" ? [file dirname $filepath] : ""}]
+                    set _picked [tui-open-dialog $rows $cols $_start]
+                    puts -nonewline "\033\[2J\033\[H"; flush stdout
+                    set wrap_dirty 1
+                    if {$_picked eq ""} {
+                        set clear_sel 0
+                    } else {
+                        set _rsl [expr {$_fswap==2 ? $lines : $split_r_lines}]
+                        set _rsd [expr {$_fswap==2 ? $dirty : $split_r_dirty}]
+                        set _rsf [expr {$_fswap==2 ? $filepath : $split_r_fp}]
+                        tui-split-save-right $split $::ws_n $_rsl $_rsd $_rsf
+                        if {$filepath ne "" && !$readonly} { tui-save-file $filepath $lines; daily-update $wc_cached; cursor-put $filepath $cy $cx }
+                        set ::session_file ""; set dirty 0
+                        set ::tui_open_pick $_picked
+                        return "__open__"
+                    }
                 } elseif {$key eq $::cfg_tui_undo} {
                     if {!($::typewriter_mode && $::cfg_hemingway_mode) && [llength $undo_stack] > 0} {
                         lappend redo_stack [list $lines $cy $cx]
@@ -5804,7 +5948,7 @@ proc tui-ws-run {fp} {
     set ::tui_ws_bg [dict create filepath "" lines [list ""] cy 1 cx 0 dirty 0]
     set ::ws_n 1
     set ret [tui-editor $fp]
-    while {$ret eq "__ws_toggle__" || $ret eq "__ws2_open__"} {
+    while {$ret eq "__ws_toggle__" || $ret eq "__open__"} {
         if {$ret eq "__ws_toggle__"} {
             set ::ws_dual_mode 1
             set saved $::tui_ws_save
@@ -5827,11 +5971,8 @@ proc tui-ws-run {fp} {
             set next_fp [dict get $next filepath]
             set ret [tui-editor $next_fp $next]
         } else {
+            set new_fp $::tui_open_pick
             puts -nonewline "\033\[2J"; flush stdout
-            set new_fp [tui-browser]
-            if {$new_fp eq ""} { set ::ws_n 1; break }
-            puts -nonewline "\033\[2J"; flush stdout
-            if {$new_fp eq "__scratchpad__"} { set new_fp "" }
             set ret [tui-editor $new_fp]
         }
     }

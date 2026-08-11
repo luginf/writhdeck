@@ -9,6 +9,8 @@ Source modules listed in **Generated file structure** above. Build via `Makefile
 - `make GUI_CONFIG=no` — omit GUI config dialog from `writhdeck.tcl` (excludes `src/gui-config.tcl`, ~700 lines saved; `c` key hidden from browser)
 - `make GUI_SPLIT=no` — omit split view / WS2 right pane from `writhdeck.tcl` (excludes `src/gui-split.tcl`, ~290 lines; F3/F4 inert)
 - `make GUI_TOC_PANEL=no` — omit pinned TOC panel from `writhdeck.tcl` (excludes `src/gui-toc-panel.tcl`, ~150 lines; F11 always uses the floating popup)
+- `make GUI_RECONCILE=no` — omit the `--reconcile fileA fileB` state-merge dialog from `writhdeck.tcl` (excludes `src/gui-reconcile.tcl`); `make mini MINI_GUI_RECONCILE=yes` adds it to the mini build (off by default there, like analysis/subdirs)
+- `make reconcile-tool` — generate `writhdeck-reconcile.tcl`, a standalone GUI-only tool that does nothing but the `--reconcile` merge (see below); override languages with `RECONCILE_LANGUAGES="en fr de"` (default `en fr`)
 - `make ANALYSIS_TOOLS=no` — omit analysis tools (structure outline, word occurrences, repetitions; `src/analysis.tcl`) from `writhdeck.tcl`/`writhdeck-cli.tcl` (on by default); `make mini MINI_ANALYSIS_TOOLS=yes` / `make jimtcl JIM_ANALYSIS_TOOLS=yes` add them to those targets (off by default)
 - `make compact` — generate `writhdeck-compact.tcl` + `writhdeck-cli-compact.tcl` (stripped, ~-20 to -25%)
 - `make compact-cli` — generate `writhdeck-cli-compact.tcl` only
@@ -139,3 +141,16 @@ tclsh writhdeck-selfx.tcl --tui     # TUI
 ```
 
 Built by `tools/make-selfx.tcl`: it gzip-compresses the **compact** GUI build (`make selfx` runs `tcl-compact` on `writhdeck.tcl` into a temp file first), base64-encodes it, and writes a tiny wrapper. The wrapper keeps the same sh/Tcl polyglot header as `src/boot.tcl`, then `eval [zlib gunzip [binary decode base64 $_wd_payload]]` at global scope (equivalent to sourcing the program). A `package vcompare [info patchlevel] 8.6` guard prints a friendly error on Tcl 8.5. Trade-offs vs the normal build: not human-readable, and drops the Tcl 8.5 floor — so it is a distribution-only artifact (not part of `make all`, like `sfx`/`dos`).
+
+## Reconcile tool (`make reconcile-tool`)
+
+**Standalone GUI-only build for merging two `.writhdeck.json` files** — `writhdeck-reconcile.tcl`, own `src/boot-reconcile.tcl`/`src/main-reconcile.tcl` pair (same pattern as the `boot-cli.tcl`/`main-cli.tcl` split for the TUI-only build). Not part of `make all`, like `sfx`/`dos`/`selfx`.
+
+```sh
+make reconcile-tool
+wish writhdeck-reconcile.tcl fileA.json fileB.json
+```
+
+Pulls in only what `src/gui-reconcile.tcl` needs to run standalone: `state.tcl` (for `state-file-parse`/`state-file-write`), `config.tcl` + one scheme (`default`) + `common.tcl` (for `t`, theme colors, `::font_sm`) - no `gui.tcl`, `tui.tcl`, `analysis.tcl` or `subdirs.tcl` at all, so there is no browser or editor to fall back to. `src/boot-reconcile.tcl` takes exactly two positional file arguments (no `--reconcile` flag needed, unlike the flag on the full `writhdeck.tcl`) and always forces GUI mode - if `package require Tk` fails it prints an error and exits rather than trying a TUI fallback. `RECONCILE_LANGUAGES` (default `en fr`) controls which `src/i18n/*.tcl` files are bundled, unstripped (both `::i18n` and `::i18n_gui` blocks - the whole tool is GUI, unlike the CLI/jim/dos targets which strip the GUI-only block).
+
+The exact same `src/gui-reconcile.tcl` module (diff/merge logic and dialog) is shared between this standalone tool and the `--reconcile fileA fileB` flag baked into `writhdeck.tcl` (`GUI_RECONCILE=no` to exclude the latter) - see **Generated file structure** in `CLAUDE.md` and the "Portable state file" note in `CLAUDE.config.md`.

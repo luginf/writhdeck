@@ -30,11 +30,12 @@ Editor mode activated by pressing the command-mode key (default: ESC) in the edi
 - **w** — show word occurrences — calls `tui-word-occurrences` (same overlay as browser `w`)
 - **a** — structure/repetitions/spelling analysis — calls `tui-analyse-dialog` (TUI) / `analyse-dialog` (GUI); only when `src/analysis.tcl` is included in the build
 - **y** — synonyms for the word under the cursor — calls `tui-synonyms-dialog`/`tui-word-at` (TUI) or `synonyms-dialog` with the Tk `wordstart`/`wordend` indices (GUI); only when `src/analysis.tcl` is included in the build, and only shows results when a Mythes thesaurus is installed (see **Synonyms (Mythes thesaurus)** below)
+- **c** — open the profile config dialog (`profile-config-dialog`), GUI only, guarded by `[info procs profile-config-dialog] ne ""` (absent with `GUI_CONFIG=no`); no TUI equivalent. Safe to open from mid-edit because Apply no longer kills/relaunches the process (see **Apply applies live, no process restart** in `CLAUDE.browser.md`) - `.br` stays alive (just unpacked) while the editor is shown, so `br-refresh`/`br-build-help-bar` run fine in the background and the browser is already up to date whenever `b`/`q` returns to it
 - **Other keys** — exit modal, revert to normal text entry
 
 **Implementation details:**
 - State tracked by `$::gui_cmd_mode` (GUI) and `$::tui_cmd_mode` (TUI)
-- GUI status message: `"$::cfg_lbl_cmd_mode: exit mode  t/p: timer/pause  b: browser  q: quit  s: stats"` (+ `"  w: words  a: analyse"` when `tui-analyse-dialog`/`analyse-dialog` exists, `"  y: synonyms"` when `synonyms-dialog` exists) — built in `ed-status` (`src/gui.tcl`)
+- GUI status message: `"$::cfg_lbl_cmd_mode: exit mode  t/p: timer/pause  b: browser  q: quit  s: stats"` (+ `"  w: words  a: analyse"` when `tui-analyse-dialog`/`analyse-dialog` exists, `"  y: synonyms"` when `synonyms-dialog` exists, `"  c: config"` when `profile-config-dialog` exists) — built in `gui-status-update` (`src/gui.tcl`)
 - GUI binding: `proc bind-cmd-mode {w}` in `src/gui.tcl` — sets all command-mode bindings (cfg_key_cmd_mode, p/P/t/T/c/C/q/Q/s/S/w/W/y/Y, Alt-t, Any-KeyPress) on widget `$w`. Called for `.ed.t`, `split-make-pane` peer panes, and `split-ws2-open` independent pane. The catch-all `<Any-KeyPress>` binding (`break` unless the key is the cmd-mode key) is what already blocks arrow-key text movement while modal in the GUI.
 - TUI: `$key eq $::cfg_tui_cmd_mode` in editor key handler
 - After closing `s`/`w`/`a` overlay: `set wrap_dirty 1` forces editor redraw (TUI)
@@ -100,9 +101,9 @@ Two independent editor workspaces accessible via `key_workspace` (default F10). 
 - `open-scratchpad` always resets `ws_n=1`
 
 **TUI — key procs** (`src/tui.tcl`):
-- `tui-ws-run {fp}` — wrapper loop; handles `__ws_toggle__` (F10) and `__ws2_open__` (Ctrl+O in WS2); sets `ws_dual_mode=1` on first toggle
-- `tui-editor` returns `"__ws_toggle__"` on F10, `"__ws2_open__"` on Ctrl+O when `ws_n==2`
-- On `__ws2_open__`: `tui-ws-run` shows browser, user picks file, re-enters `tui-editor` with `ws_n` still 2
+- `tui-ws-run {fp}` — wrapper loop; handles `__ws_toggle__` (F10) and `__open__` (Ctrl+O, either workspace); sets `ws_dual_mode=1` on first toggle
+- `tui-editor` returns `"__ws_toggle__"` on F10; on Ctrl+O it calls `tui-open-dialog` itself (see **TUI "open file" dialog** below) and only returns `"__open__"` if the user actually picked a file (stashed in `::tui_open_pick`) - cancelling (ESC/q in the dialog) leaves the editor untouched, no return at all
+- On `__open__`: `tui-ws-run` re-enters `tui-editor` with `::tui_open_pick`, `ws_n` unchanged (so it lands in whichever workspace Ctrl+O was pressed from)
 - `tui-ws-check-inactive-dirty {rows cols}` — TUI counterpart of `ws-check-inactive-dirty`; called in browser `q`, editor Ctrl+W, and editor ESC+q
 - `tui-split-save-right` — saves the right pane state (split_r_*) to ws1_*/ws2_* before closing split or returning from editor
 

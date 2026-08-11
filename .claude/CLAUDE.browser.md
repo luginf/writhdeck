@@ -28,7 +28,17 @@ Accessible via `c` key in browser. Invoked by `profile-config-dialog` proc. **Si
 - **Timer tab**: Type (countdown/stopwatch), duration (spinbox), sound at end (checkbox), alert message (checkbox), show in status bar (checkbox)
 - **Misc tab**: Autosave enabled/interval; Behaviour section: documents folder (entry + Browse button), browser file filter (entry, space-separated glob patterns, default `*.txt *.t2t *.md *.ini`), show all files / bypass filter (checkbox, default off), browser on start, watch file, Hemingway mode, split shrink margin, cursor restore, pinned TOC panel
 - **Display tab**: Status bar zones (left/center/right entries); Editor section (heading marker); Markup section (comment/bold/italic/underline/strikethrough markers, Markdown support)
-- **Apply button**: Packed before tab content via `pack -before` so it stays visible at top; saves all tabs to globals + `ini-save`, applies theme, triggers `br-reload`
+- **Apply button**: Packed before tab content via `pack -before` so it stays visible at top; saves all tabs to globals + `ini-save`, applies theme, then refreshes live in the same process - **no `br-reload`** (see below).
+
+**Apply applies live, no process restart** - `profile-config-dialog`'s Apply button used to call `br-reload` (kill + relaunch the whole process) unconditionally after every change, which is both slow and occasionally fails silently (`br-reload` spawns the replacement via a fire-and-forget backgrounded `exec ... &`, then unconditionally self-exits 200ms later on a timer regardless of whether the new process actually came up - a real process on the other end is never confirmed). Apply now applies everything in-process instead:
+- `scheme-apply` + `apply-theme` already recolor every persistent widget (browser, editor, dialogs) live - unchanged.
+- Font family/size: `.br.mid.lst` is now also reconfigured (previously only `.ed.t` was, relying on the restart to fix the browser list - a latent gap masked by the restart).
+- `docs_dir`: `::DOCS_DIR` is recomputed from `::cfg_docs_dir` right in the handler (previously only done once at boot in `common.tcl`), then `br-refresh` picks it up since `br-dirs` reads `::DOCS_DIR` live.
+- `autosave_interval`: `autosave-stop` + `autosave-start` reschedule immediately when a file is open, instead of waiting out whatever was left of the old interval.
+- Language (`lang`): the browser list itself was never a problem (headers/labels already come from a fresh `[t ...]` call every time `br-refresh` redraws), but the shortcut help bar (`.br.bar.help`) was built once as inline script code at load time with no way to redraw it. It's now `proc br-build-help-bar {}` (same code, just wrapped), called once at load and again - unconditionally, it's cheap - at the end of Apply.
+- Apply ends with `br-build-help-bar` + `br-refresh` instead of `br-reload`.
+
+`br-reload` itself is unchanged and still used as-is by the `z` key (deliberate full reload/restart, e.g. to pick up an edited script during development) - only the Apply button stopped using it.
 
 Tab switching via `config-tab-switch {w tab}` — `pack forget` all frames, `pack` the active one, update button appearance. Tabs (in display order): `profile`, `display`, `fonts`, `schemes`, `timer`, `misc`.
 
@@ -79,6 +89,7 @@ Live substring filter on top of the extension filter above. Shared state: `::br_
 Explorer-style browsing of subdirectories inside the document folders. Optional all-or-nothing module (`SUBDIRS_NAV` build flag, excluded by default from `writhdeck-mini.tcl`/`writhdeck-jim.tcl`, same pattern as analysis); every call site is guarded with `[info procs list-subdirs] ne ""`. Also gated at runtime by `::cfg_browser_subdirs` (`browser_subdirs` in `[behaviour]`, default `yes`).
 
 - **Module exports**: `list-subdirs {dir}` (immediate subdirs, tails, sorted, hidden dirs + `backups` skipped), `br-is-root {dir}` (is `dir` one of `br-dirs`?), and the state var `::br_cwd` (`""` = normal multi-section root view; a path = single-folder navigation view of that dir).
+- **`nav-dir-entries {dir}`** (`src/common.tcl`, not this module - always present, degrades gracefully to a flat file listing when `src/subdirs.tcl` is absent or `browser_subdirs` is off) — builds the `{updir/dir/file}` entry list for one directory: `..` + `list-subdirs` (if available) + `list-docs`. Factors out exactly what `tui-browser`'s single-folder nav view (`br_cwd != ""`) needs; also used standalone by `tui-open-dialog` (the Ctrl+O floating file picker, see **TUI "open file" dialog** in `CLAUDE.tui.md`), which has no multi-section root view of its own.
 - **Two new `::br_entries` types**: `dir` (`{dir parentdir subname}`, rendered `subname/`) and `updir` (`{updir parentdir ".."}`, rendered `../`). Both are selectable but excluded from `br-selected` (file ops never act on them).
 - **Root view** (`br_cwd == ""`): Favorites/Recents as before, then under each `br-dirs` header the subfolders (`dir` entries) followed by files. **Nav view** (`br_cwd != ""`): single header + `..` + subfolders + files, no Favorites/Recents.
 - **GUI** (`gui.tcl`): `br-open` routes `dir`→`br-cwd-enter`, `updir`→`br-cwd-up`; `br-selected-raw` returns the raw entry. Up-level bound on `<BackSpace>` and `<Left>`. New files (`br-new` via `br-active-dir`) land in the current folder (header dir = `br_cwd`).

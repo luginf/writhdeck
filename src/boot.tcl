@@ -29,7 +29,7 @@ _w=$(stty -g 2>/dev/null); trap '[ -n "$_w" ] && stty "$_w" 2>/dev/null' EXIT IN
 #
 # # # # # # # # # # # #
 
-set ::version          "v20260716"
+set ::version          "v20260811"
 
 # bail out immediately when invoked by bash tab-completion
 if {[info exists ::env(COMP_LINE)] || [info exists ::env(COMP_POINT)]} { exit 0 }
@@ -42,6 +42,8 @@ Options:
   --gui           Force GUI (Tk) mode - skip display detection
   --no-gui        Force TUI (terminal) mode
   --tui, --ng     Aliases for --no-gui
+  --reconcile fileA fileB
+                  Merge two .writhdeck.json state files (GUI only)
 
 Keyboard shortcuts (defaults - configurable in writhdeck.ini):
   ^S  Save              ^Z  Undo           ^Y  Redo
@@ -58,8 +60,22 @@ Keyboard shortcuts (defaults - configurable in writhdeck.ini):
     exit 0
 }
 
-set ::no_gui    [expr {[lsearch -regexp $::argv {^(--no-gui|--tui|--ng|--cli)$}] >= 0}]
-set ::force_gui [expr {!$::no_gui && [lsearch $::argv "--gui"] >= 0}]
+set ::reconcile_mode 0
+set _ri [lsearch $::argv "--reconcile"]
+if {$_ri >= 0} {
+    if {$_ri + 2 >= [llength $::argv]} {
+        puts stderr "writhdeck: --reconcile requires two file arguments: writhdeck.tcl --reconcile fileA fileB"
+        exit 1
+    }
+    set ::reconcile_mode 1
+    set ::reconcile_file_a [lindex $::argv [expr {$_ri + 1}]]
+    set ::reconcile_file_b [lindex $::argv [expr {$_ri + 2}]]
+    set ::argv [lreplace $::argv $_ri [expr {$_ri + 2}]]
+}
+unset _ri
+
+set ::no_gui    [expr {!$::reconcile_mode && [lsearch -regexp $::argv {^(--no-gui|--tui|--ng|--cli)$}] >= 0}]
+set ::force_gui [expr {$::reconcile_mode || (!$::no_gui && [lsearch $::argv "--gui"] >= 0)}]
 foreach _f {--no-gui --tui --ng --cli --gui} { set ::argv [lsearch -all -inline -not $::argv $_f] }
 unset _f
 set ::argc [llength $::argv]

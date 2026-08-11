@@ -52,14 +52,16 @@ After `make`, the generated `writhdeck.tcl` contains these sections (concatenate
 | **TOC panel**  | `src/gui-toc-panel.tcl`| Pinned TOC side panel — all `toc-panel-*` procs (optional, `GUI_TOC_PANEL=no`)  |
 | **Split view** | `src/gui-split.tcl`    | Split view + WS2 right pane — all `split-*` procs except `primary-ed` (optional, `GUI_SPLIT=no`) |
 | **GUI config** | `src/gui-config.tcl`   | `profile-config-dialog`, `config-tab-switch`, `profile-config-update-profile`   |
+| **Reconcile**  | `src/gui-reconcile.tcl`| Merge two `.writhdeck.json` files — `reconcile-dialog`, `reconcile-diff-*`, `reconcile-apply` (optional, `GUI_RECONCILE=no`); reached via `--reconcile fileA fileB` |
 | **GUI**        | `src/gui.tcl`          | Wrapped in `if {!$::no_gui}` — browser, editor, dialogs, TOC popup              |
 | **TUI**        | `src/tui.tcl`          | Terminal UI — `tui-init`, `tui-browser`, `tui-editor`, `tui-main`, helpers      |
-| Entry point    | `src/main.tcl`         | Dispatch: `if {$::no_gui}` → TUI, else → GUI                                   |
+| Entry point    | `src/main.tcl`         | Dispatch: `if {$::no_gui}` → TUI, else → GUI (or the reconcile dialog when `--reconcile` was passed) |
 
-`src/gui-config.tcl`, `src/gui-toc-panel.tcl`, `src/gui-split.tcl` and `src/gui.tcl` are all wrapped in `if {!$::no_gui} { ... }`. The first three are optional GUI modules, loaded **before** `gui.tcl` so that `[info procs ...]` guards in `gui.tcl` evaluate correctly at load time:
+`src/gui-config.tcl`, `src/gui-toc-panel.tcl`, `src/gui-split.tcl`, `src/gui-reconcile.tcl` and `src/gui.tcl` are all wrapped in `if {!$::no_gui} { ... }`. The first four are optional GUI modules, loaded **before** `gui.tcl` so that `[info procs ...]` guards in `gui.tcl` evaluate correctly at load time:
 - `src/gui-config.tcl` — excluded with `make GUI_CONFIG=no` (~700 lines, hides `c` key in browser)
 - `src/gui-toc-panel.tcl` — excluded with `make GUI_TOC_PANEL=no` (~150 lines); state vars `::toc_panel_open`/`::toc_ed` stay in `gui.tcl` so var-gated call sites (`if {$::toc_panel_open} ...`) remain valid when absent; proc call sites are guarded with `[info procs toc-panel-toggle] ne ""`
 - `src/gui-split.tcl` — excluded with `make GUI_SPLIT=no` (~290 lines); `primary-ed` stays in `gui.tcl`; `::split_mode`/`::split_ws2_mode` are defined in `config.tcl` and only ever set to 1 inside the module, so var-gated call sites are dead branches when absent; the F3/F4 bindings and `split-close` in `close-editor` are guarded with `[info procs split-toggle] ne ""`
+- `src/gui-reconcile.tcl` — excluded with `make GUI_RECONCILE=no`; `main.tcl`'s reconcile branch is guarded with `[info procs reconcile-dialog] ne ""` (shows an error dialog and exits when absent). No runtime state var is involved (unlike the other three) since it is only ever entered once at startup via `::reconcile_mode`, set in `src/boot.tcl` from the `--reconcile fileA fileB` flag. Also buildable as a standalone tool, `make reconcile-tool` → `writhdeck-reconcile.tcl` (own `src/boot-reconcile.tcl`/`src/main-reconcile.tcl` pair, no browser/editor/TUI at all) — see `.claude/CLAUDE.build.md`.
 
 Both are included by default in `writhdeck.tcl` **and** `writhdeck-mini.tcl` (`MINI_GUI_SPLIT`/`MINI_GUI_TOC_PANEL`, default `yes` — mini keeps its historical feature set).
 

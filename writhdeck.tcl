@@ -29,7 +29,7 @@ _w=$(stty -g 2>/dev/null); trap '[ -n "$_w" ] && stty "$_w" 2>/dev/null' EXIT IN
 #
 # # # # # # # # # # # #
 
-set ::version          "v20260716"
+set ::version          "v20260811"
 
 # bail out immediately when invoked by bash tab-completion
 if {[info exists ::env(COMP_LINE)] || [info exists ::env(COMP_POINT)]} { exit 0 }
@@ -42,6 +42,8 @@ Options:
   --gui           Force GUI (Tk) mode - skip display detection
   --no-gui        Force TUI (terminal) mode
   --tui, --ng     Aliases for --no-gui
+  --reconcile fileA fileB
+                  Merge two .writhdeck.json state files (GUI only)
 
 Keyboard shortcuts (defaults - configurable in writhdeck.ini):
   ^S  Save              ^Z  Undo           ^Y  Redo
@@ -58,8 +60,22 @@ Keyboard shortcuts (defaults - configurable in writhdeck.ini):
     exit 0
 }
 
-set ::no_gui    [expr {[lsearch -regexp $::argv {^(--no-gui|--tui|--ng|--cli)$}] >= 0}]
-set ::force_gui [expr {!$::no_gui && [lsearch $::argv "--gui"] >= 0}]
+set ::reconcile_mode 0
+set _ri [lsearch $::argv "--reconcile"]
+if {$_ri >= 0} {
+    if {$_ri + 2 >= [llength $::argv]} {
+        puts stderr "writhdeck: --reconcile requires two file arguments: writhdeck.tcl --reconcile fileA fileB"
+        exit 1
+    }
+    set ::reconcile_mode 1
+    set ::reconcile_file_a [lindex $::argv [expr {$_ri + 1}]]
+    set ::reconcile_file_b [lindex $::argv [expr {$_ri + 2}]]
+    set ::argv [lreplace $::argv $_ri [expr {$_ri + 2}]]
+}
+unset _ri
+
+set ::no_gui    [expr {!$::reconcile_mode && [lsearch -regexp $::argv {^(--no-gui|--tui|--ng|--cli)$}] >= 0}]
+set ::force_gui [expr {$::reconcile_mode || (!$::no_gui && [lsearch $::argv "--gui"] >= 0)}]
 foreach _f {--no-gui --tui --ng --cli --gui} { set ::argv [lsearch -all -inline -not $::argv $_f] }
 unset _f
 set ::argc [llength $::argv]
@@ -142,6 +158,15 @@ set ::tui_cmd_idx     0
 
 file mkdir $::DOCS_DIR_DEFAULT
 set ::STATE_FILE [file join $::DOCS_DIR_DEFAULT ".writhdeck.json"]
+# Portable override, same logic as ini-load (src/config.tcl): if the
+# LAUNCH directory ([pwd], not where the script lives) already has a
+# state file of that name, it entirely replaces the default one
+# (cursors, favorites, recent, daily stats) - full substitution, not a
+# merge. Reuses [file tail $::STATE_FILE] so it also matches WDECK.JSN
+# on DOS without a separate candidate list.
+set _local_state [file join [pwd] [file tail $::STATE_FILE]]
+if {[file exists $_local_state]} { set ::STATE_FILE $_local_state }
+unset _local_state
 set ::cursor_cache      {}
 set ::favorites_list    {}
 set ::recent_list       {}
@@ -172,75 +197,80 @@ proc state-parse-array {raw key} {
     return $result
 }
 
-proc state-load {} {
-    set ::cursor_cache   {}
-    set ::favorites_list {}
-    set ::recent_list    {}
-    set ::daily_data     {}
-    if {![file exists $::STATE_FILE]} { set ::state_cache_valid 1; return }
-    set fh [open $::STATE_FILE r]; chan configure $fh -encoding utf-8
-    set raw [read $fh]; close $fh
-    set ci [string first "\"cursors\"" $raw]
-    if {$ci >= 0} {
-        set ob [string first "\{" $raw $ci]
-        set cb [string first "\}" $raw [expr {$ob + 1}]]
-        if {$ob >= 0 && $cb >= 0} {
-            set sub [string range $raw [expr {$ob + 1}] [expr {$cb - 1}]]
-            set re {"((?:[^"\\]|\\.)*)"\s*:\s*\[(\d+)\s*,\s*(\d+)\]}
-            set start 0
-            while {[regexp -start $start $re $sub -> key cy cx]} {
-                set idx [string first "\"$key\"" $sub $start]
-                set start [expr {$idx + [string length $key] + 2}]
-                set key [string map [list {\\} "\\" {\"} "\""] $key]
-                dict set ::cursor_cache $key [list [expr {int($cy)}] [expr {int($cx)}]]
+# state-file-parse / state-file-write operate on an arbitrary path and return/take
+# a plain dict {cursors {...} favorites {...} recent {...} daily {...}} - no global
+# state touched. state-load/state-save (below) are thin wrappers around ::STATE_FILE;
+# the reconciliation tool (src/gui-reconcile.tcl) calls these directly to load/merge
+# two state files side by side without disturbing the live app's caches.
+proc state-file-parse {path} {
+    set cursors {}
+    set favorites {}
+    set recent {}
+    set daily {}
+    if {[file exists $path]} {
+        set fh [open $path r]; chan configure $fh -encoding utf-8
+        set raw [read $fh]; close $fh
+        set ci [string first "\"cursors\"" $raw]
+        if {$ci >= 0} {
+            set ob [string first "\{" $raw $ci]
+            set cb [string first "\}" $raw [expr {$ob + 1}]]
+            if {$ob >= 0 && $cb >= 0} {
+                set sub [string range $raw [expr {$ob + 1}] [expr {$cb - 1}]]
+                set re {"((?:[^"\\]|\\.)*)"\s*:\s*\[(\d+)\s*,\s*(\d+)\]}
+                set start 0
+                while {[regexp -start $start $re $sub -> key cy cx]} {
+                    set idx [string first "\"$key\"" $sub $start]
+                    set start [expr {$idx + [string length $key] + 2}]
+                    set key [string map [list {\\} "\\" {\"} "\""] $key]
+                    dict set cursors $key [list [expr {int($cy)}] [expr {int($cx)}]]
+                }
+            }
+        }
+        foreach p [state-parse-array $raw "favorites"] {
+            lappend favorites [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
+        }
+        foreach p [state-parse-array $raw "recent"] {
+            lappend recent [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
+        }
+        set new_cursors {}
+        dict for {k v} $cursors { dict set new_cursors [file normalize $k] $v }
+        set cursors $new_cursors
+        foreach item [state-parse-array $raw "daily"] {
+            set item [string map [list {\\} "\\" {\"} "\"" {\t} "\t"] $item]
+            set parts [split $item "\t"]
+            if {[llength $parts] >= 3} {
+                set fp [file normalize [lindex $parts 0]]
+                if {![dict exists $daily $fp]} { dict set daily $fp {} }
+                for {set i 1} {$i + 1 < [llength $parts]} {incr i 2} {
+                    set date [lindex $parts $i]
+                    set cnt  [lindex $parts [expr {$i + 1}]]
+                    dict set daily $fp $date [expr {int($cnt)}]
+                }
             }
         }
     }
-    foreach p [state-parse-array $raw "favorites"] {
-        lappend ::favorites_list [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
-    }
-    foreach p [state-parse-array $raw "recent"] {
-        lappend ::recent_list [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
-    }
-    set new_cache {}
-    dict for {k v} $::cursor_cache { dict set new_cache [file normalize $k] $v }
-    set ::cursor_cache $new_cache
-    foreach item [state-parse-array $raw "daily"] {
-        set item [string map [list {\\} "\\" {\"} "\"" {\t} "\t"] $item]
-        set parts [split $item "\t"]
-        if {[llength $parts] >= 3} {
-            set fp [file normalize [lindex $parts 0]]
-            if {![dict exists $::daily_data $fp]} { dict set ::daily_data $fp {} }
-            for {set i 1} {$i + 1 < [llength $parts]} {incr i 2} {
-                set date [lindex $parts $i]
-                set cnt  [lindex $parts [expr {$i + 1}]]
-                dict set ::daily_data $fp $date [expr {int($cnt)}]
-            }
-        }
-    }
-    set ::state_cache_valid 1
-    daily-cleanup
+    return [dict create cursors $cursors favorites $favorites recent $recent daily $daily]
 }
 
-proc state-save {} {
+proc state-file-write {path data} {
     set cp {}
-    dict for {k v} $::cursor_cache {
+    dict for {k v} [dict get $data cursors] {
         set ke [string map {\\ \\\\ \" \\\"} $k]
         lappend cp "\"$ke\":\[[lindex $v 0],[lindex $v 1]\]"
     }
     set fp {}
-    foreach p $::favorites_list { lappend fp "\"[string map {\\ \\\\ \" \\\"} $p]\"" }
+    foreach p [dict get $data favorites] { lappend fp "\"[string map {\\ \\\\ \" \\\"} $p]\"" }
     set rp {}
-    foreach p $::recent_list    { lappend rp "\"[string map {\\ \\\\ \" \\\"} $p]\"" }
+    foreach p [dict get $data recent]    { lappend rp "\"[string map {\\ \\\\ \" \\\"} $p]\"" }
     set dp {}
-    dict for {fpath fdata} $::daily_data {
+    dict for {fpath fdata} [dict get $data daily] {
         set entry [string map {\\ \\\\ \" \\\"} $fpath]
         dict for {date cnt} $fdata {
             append entry "\\t${date}\\t${cnt}"
         }
         lappend dp "\"${entry}\""
     }
-    set fh [open $::STATE_FILE w]; chan configure $fh -encoding utf-8
+    set fh [open $path w]; chan configure $fh -encoding utf-8
     puts $fh "\{"
     if {[llength $cp]} {
         puts $fh "\"cursors\":\{\n[join $cp ",\n"]\n\},"
@@ -264,6 +294,24 @@ proc state-save {} {
     }
     puts $fh "\}"
     close $fh
+}
+
+proc state-load {} {
+    set data [state-file-parse $::STATE_FILE]
+    set ::cursor_cache   [dict get $data cursors]
+    set ::favorites_list [dict get $data favorites]
+    set ::recent_list    [dict get $data recent]
+    set ::daily_data     [dict get $data daily]
+    set ::state_cache_valid 1
+    daily-cleanup
+}
+
+proc state-save {} {
+    state-file-write $::STATE_FILE [dict create \
+        cursors   $::cursor_cache \
+        favorites $::favorites_list \
+        recent    $::recent_list \
+        daily     $::daily_data]
 }
 
 proc cursor-get {filepath} {
@@ -1682,6 +1730,29 @@ dict set ::i18n_gui en {
     ctx_spellcheck               "Spell check"
     ctx_on                       "on"
     ctx_off                      "off"
+    reconcile_title              "Reconcile state files"
+    reconcile_file_a             "File A:"
+    reconcile_file_b             "File B:"
+    reconcile_filter_cwd         "Only show paths under current folder"
+    reconcile_show_relative      "Show paths relative to current folder"
+    reconcile_show_stats         "Show stats"
+    reconcile_show_cursors       "Show cursors"
+    reconcile_show_favorites     "Show favorites"
+    reconcile_show_recent        "Show recents"
+    reconcile_daily_byname       "Stats: match by filename (ignore path)"
+    reconcile_section_cursors    "Cursors"
+    reconcile_section_daily      "Daily stats"
+    reconcile_section_favorites  "Favorites"
+    reconcile_section_recent     "Recents"
+    reconcile_no_diff            "No differences found"
+    reconcile_use_a              "Use A"
+    reconcile_use_b              "Use B"
+    reconcile_skip               "Skip"
+    reconcile_summary_updated    "Updated: %s"
+    reconcile_summary_none       "Nothing to update"
+    reconcile_missing_file       "File not found: %s"
+    reconcile_present_a_only     "present in A only"
+    reconcile_present_b_only     "present in B only"
 }
 # <<< GUI-ONLY
 dict set ::i18n de {
@@ -1922,6 +1993,29 @@ dict set ::i18n_gui de {
     ctx_spellcheck               "Rechtschreibpruefung"
     ctx_on                       "ein"
     ctx_off                      "aus"
+    reconcile_title              "Statusdateien abgleichen"
+    reconcile_file_a             "Datei A:"
+    reconcile_file_b             "Datei B:"
+    reconcile_filter_cwd         "Nur Pfade im aktuellen Ordner anzeigen"
+    reconcile_show_relative      "Pfade relativ zum aktuellen Ordner anzeigen"
+    reconcile_show_stats         "Statistiken anzeigen"
+    reconcile_show_cursors       "Cursor anzeigen"
+    reconcile_show_favorites     "Favoriten anzeigen"
+    reconcile_show_recent        "Zuletzt verwendet anzeigen"
+    reconcile_daily_byname       "Statistiken: nach Dateiname zuordnen (Pfad ignorieren)"
+    reconcile_section_cursors    "Cursor"
+    reconcile_section_daily      "Tagesstatistik"
+    reconcile_section_favorites  "Favoriten"
+    reconcile_section_recent     "Zuletzt verwendet"
+    reconcile_no_diff            "Keine Unterschiede gefunden"
+    reconcile_use_a              "A verwenden"
+    reconcile_use_b              "B verwenden"
+    reconcile_skip               "Ueberspringen"
+    reconcile_summary_updated    "Aktualisiert: %s"
+    reconcile_summary_none       "Nichts zu aktualisieren"
+    reconcile_missing_file       "Datei nicht gefunden: %s"
+    reconcile_present_a_only     "nur in A vorhanden"
+    reconcile_present_b_only     "nur in B vorhanden"
 }
 # <<< GUI-ONLY
 dict set ::i18n es {
@@ -2162,6 +2256,29 @@ dict set ::i18n_gui es {
     ctx_spellcheck               "Corrector ortografico"
     ctx_on                       "activado"
     ctx_off                      "desactivado"
+    reconcile_title              "Reconciliar archivos de estado"
+    reconcile_file_a             "Archivo A:"
+    reconcile_file_b             "Archivo B:"
+    reconcile_filter_cwd         "Mostrar solo rutas bajo la carpeta actual"
+    reconcile_show_relative      "Mostrar rutas relativas a la carpeta actual"
+    reconcile_show_stats         "Mostrar estadisticas"
+    reconcile_show_cursors       "Mostrar cursores"
+    reconcile_show_favorites     "Mostrar favoritos"
+    reconcile_show_recent        "Mostrar recientes"
+    reconcile_daily_byname       "Estadisticas: emparejar por nombre de archivo (ignorar la ruta)"
+    reconcile_section_cursors    "Cursores"
+    reconcile_section_daily      "Estadisticas diarias"
+    reconcile_section_favorites  "Favoritos"
+    reconcile_section_recent     "Recientes"
+    reconcile_no_diff            "No se encontraron diferencias"
+    reconcile_use_a              "Usar A"
+    reconcile_use_b              "Usar B"
+    reconcile_skip               "Omitir"
+    reconcile_summary_updated    "Actualizado: %s"
+    reconcile_summary_none       "Nada que actualizar"
+    reconcile_missing_file       "Archivo no encontrado: %s"
+    reconcile_present_a_only     "presente solo en A"
+    reconcile_present_b_only     "presente solo en B"
 }
 # <<< GUI-ONLY
 dict set ::i18n fr {
@@ -2402,6 +2519,29 @@ dict set ::i18n_gui fr {
     ctx_spellcheck               "Correction orthographique"
     ctx_on                       "actif"
     ctx_off                      "inactif"
+    reconcile_title              "Réconcilier les fichiers d'état"
+    reconcile_file_a             "Fichier A :"
+    reconcile_file_b             "Fichier B :"
+    reconcile_filter_cwd         "N'afficher que les chemins sous le dossier courant"
+    reconcile_show_relative      "Afficher les chemins relatifs au dossier courant"
+    reconcile_show_stats         "Afficher les stats"
+    reconcile_show_cursors       "Afficher les curseurs"
+    reconcile_show_favorites     "Afficher les favoris"
+    reconcile_show_recent        "Afficher les récents"
+    reconcile_daily_byname       "Stats : associer par nom de fichier (ignorer le chemin)"
+    reconcile_section_cursors    "Curseurs"
+    reconcile_section_daily      "Statistiques quotidiennes"
+    reconcile_section_favorites  "Favoris"
+    reconcile_section_recent     "Récents"
+    reconcile_no_diff            "Aucune différence trouvée"
+    reconcile_use_a              "Utiliser A"
+    reconcile_use_b              "Utiliser B"
+    reconcile_skip               "Ignorer"
+    reconcile_summary_updated    "Mis à jour : %s"
+    reconcile_summary_none       "Rien à mettre à jour"
+    reconcile_missing_file       "Fichier introuvable : %s"
+    reconcile_present_a_only     "présent dans A seulement"
+    reconcile_present_b_only     "présent dans B seulement"
 }
 # <<< GUI-ONLY
 dict set ::i18n ko {
@@ -2642,6 +2782,29 @@ dict set ::i18n_gui ko {
     ctx_spellcheck               "맞춤법 검사"
     ctx_on                       "켜짐"
     ctx_off                      "꺼짐"
+    reconcile_title              "상태 파일 병합"
+    reconcile_file_a             "파일 A:"
+    reconcile_file_b             "파일 B:"
+    reconcile_filter_cwd         "현재 폴더 하위 경로만 표시"
+    reconcile_show_relative      "현재 폴더 기준 상대 경로 표시"
+    reconcile_show_stats         "통계 표시"
+    reconcile_show_cursors       "커서 표시"
+    reconcile_show_favorites     "즐겨찾기 표시"
+    reconcile_show_recent        "최근 표시"
+    reconcile_daily_byname       "통계: 파일 이름으로 매칭 (경로 무시)"
+    reconcile_section_cursors    "커서"
+    reconcile_section_daily      "일별 통계"
+    reconcile_section_favorites  "즐겨찾기"
+    reconcile_section_recent     "최근"
+    reconcile_no_diff            "차이가 없습니다"
+    reconcile_use_a              "A 사용"
+    reconcile_use_b              "B 사용"
+    reconcile_skip               "건너뛰기"
+    reconcile_summary_updated    "업데이트됨: %s"
+    reconcile_summary_none       "업데이트할 내용 없음"
+    reconcile_missing_file       "파일을 찾을 수 없습니다: %s"
+    reconcile_present_a_only     "A에만 있음"
+    reconcile_present_b_only     "B에만 있음"
 }
 # <<< GUI-ONLY
 dict set ::i18n no {
@@ -2882,6 +3045,29 @@ dict set ::i18n_gui no {
     ctx_spellcheck               "Stavekontroll"
     ctx_on                       "pa"
     ctx_off                      "av"
+    reconcile_title              "Forene tilstandsfiler"
+    reconcile_file_a             "Fil A:"
+    reconcile_file_b             "Fil B:"
+    reconcile_filter_cwd         "Vis bare stier under gjeldende mappe"
+    reconcile_show_relative      "Vis stier relativt til gjeldende mappe"
+    reconcile_show_stats         "Vis statistikk"
+    reconcile_show_cursors       "Vis markører"
+    reconcile_show_favorites     "Vis favoritter"
+    reconcile_show_recent        "Vis nylige"
+    reconcile_daily_byname       "Statistikk: match etter filnavn (ignorer sti)"
+    reconcile_section_cursors    "Markører"
+    reconcile_section_daily      "Daglig statistikk"
+    reconcile_section_favorites  "Favoritter"
+    reconcile_section_recent     "Nylige"
+    reconcile_no_diff            "Ingen forskjeller funnet"
+    reconcile_use_a              "Bruk A"
+    reconcile_use_b              "Bruk B"
+    reconcile_skip               "Hopp over"
+    reconcile_summary_updated    "Oppdatert: %s"
+    reconcile_summary_none       "Ingenting å oppdatere"
+    reconcile_missing_file       "Fant ikke filen: %s"
+    reconcile_present_a_only     "finnes bare i A"
+    reconcile_present_b_only     "finnes bare i B"
 }
 # <<< GUI-ONLY
 
@@ -2950,6 +3136,21 @@ proc br-filter-match {name} {
     if {$::br_type_filter eq ""} { return 1 }
     return [expr {[string first [string tolower $::br_type_filter] \
                                 [string tolower $name]] >= 0}]
+}
+
+# Navigation entries for a single directory: ".." (updir) + subfolders (dir)
+# + documents (file), in that order. Subfolder listing is skipped when
+# src/subdirs.tcl is absent or browser_subdirs is off (optional module, see
+# CLAUDE.browser.md); document filtering (browser_filter/browser_show_all) is
+# already applied by list-docs. Shared by tui-browser's single-folder nav
+# view and tui-open-dialog.
+proc nav-dir-entries {dir} {
+    set out [list [list updir [file dirname $dir] ".."]]
+    if {[info procs list-subdirs] ne "" && $::cfg_browser_subdirs} {
+        foreach d [list-subdirs $dir] { lappend out [list dir $dir $d] }
+    }
+    foreach f [list-docs $dir] { lappend out [list file $dir $f] }
+    return $out
 }
 
 proc br-dirs {} {
@@ -5991,6 +6192,12 @@ proc profile-config-dialog {} {
             set ::cfg_autosave_enabled  $autosave_en
             set ::cfg_autosave_interval $autosave_int
             set ::cfg_docs_dir          $docs_dir
+            if {$::cfg_docs_dir ne ""} {
+                set ::DOCS_DIR [file normalize [tilde-expand $::cfg_docs_dir]]
+                file mkdir $::DOCS_DIR
+            } else {
+                set ::DOCS_DIR $::DOCS_DIR_DEFAULT
+            }
             set ::cfg_browser_filter    $browser_filter
             set ::cfg_browser_show_all  $browser_show_all
             set ::cfg_browser_subdirs   $browser_subdirs
@@ -6031,9 +6238,10 @@ proc profile-config-dialog {} {
 
             if {$is_current_profile} {
                 profile-apply $profile
+                set f [list $::cfg_font_family $::cfg_font_size]
+                set ::font $f
+                catch {.br.mid.lst configure -font $f}
                 if {[info exists ::editor_open]} {
-                    set f [list $::cfg_font_family $::cfg_font_size]
-                    set ::font $f
                     catch {.ed.t configure -font $f}
                     foreach side {l r} {
                         catch {.ed.pw.${side}.t configure -font $f}
@@ -6042,13 +6250,28 @@ proc profile-config-dialog {} {
                     apply-line-spacing
                 }
             }
+            if {[info exists ::editor_open]} {
+                # Reschedule so a changed autosave_interval takes effect right
+                # away instead of waiting out whatever was left of the old one.
+                autosave-stop
+                autosave-start
+            }
 
             apply-theme
 
             catch {trace remove variable ::profile_config_profile write}
             catch {trace remove variable ::scheme_edit_name write}
             destroy .profile_config
-            br-reload
+
+            # Apply everything live in this same process instead of killing
+            # and relaunching it (br-reload): faster, and immune to the
+            # relaunch sometimes silently failing (fire-and-forget exec, see
+            # br-reload). br-build-help-bar re-localizes the one persistent
+            # widget whose text isn't already recomputed by br-refresh on
+            # every redraw (the browser's shortcut bar) - the only thing a
+            # language change actually needs rebuilt.
+            br-build-help-bar
+            br-refresh
         }
     pack $w.btns.apply -side left -padx 4
     button $w.btns.cancel -text [t profile_config_cancel] -font $::font_sm \
@@ -6074,6 +6297,497 @@ proc profile-config-dialog {} {
 }
 
 } ;# end if {!$::no_gui}
+
+# ===========================================================================
+# gui-reconcile.tcl
+# ===========================================================================
+# --- state file reconciliation (optional module) ---------------------------------
+# Optional GUI module (GUI_RECONCILE build flag, same pattern as gui-config.tcl):
+# loaded before gui.tcl, wrapped in if {!$::no_gui}. Merges two .writhdeck.json
+# files (e.g. forked across two machines because of the portable state override,
+# see CLAUDE.config.md) back together: cursors, daily stats, favorites and recent
+# are diffed side by side and reviewed like a meld, one row per difference, before
+# anything is written back to disk. Reached via `--reconcile fileA fileB`
+# (src/boot.tcl), and also buildable as a standalone tool (see CLAUDE.build.md).
+if {!$::no_gui} {
+
+    # --- pure diff/merge logic (no widgets, no globals touched) -----------------
+
+    proc reconcile-under-root {path root} {
+        set path [file normalize $path]
+        set root [file normalize $root]
+        if {$path eq $root} { return 1 }
+        set prefix "$root[file separator]"
+        set plen [string length $prefix]
+        return [expr {[string length $path] > $plen && [string range $path 0 [expr {$plen - 1}]] eq $prefix}]
+    }
+
+    # One row per differing cursor entry. Both sides present and different ->
+    # default resolution is whichever file has the newer mtime; only one side
+    # has the entry -> that side is the default (propagates to the other).
+    proc reconcile-diff-cursors {dataA dataB mtimeA mtimeB} {
+        set curA [dict get $dataA cursors]
+        set curB [dict get $dataB cursors]
+        set paths {}
+        foreach k [dict keys $curA] { dict set paths $k 1 }
+        foreach k [dict keys $curB] { dict set paths $k 1 }
+        set rows {}
+        foreach p [lsort [dict keys $paths]] {
+            set inA [dict exists $curA $p]
+            set inB [dict exists $curB $p]
+            set vA [expr {$inA ? [dict get $curA $p] : ""}]
+            set vB [expr {$inB ? [dict get $curB $p] : ""}]
+            if {$inA && $inB && $vA eq $vB} continue
+            if {$inA && $inB} {
+                set default [expr {$mtimeB > $mtimeA ? "B" : "A"}]
+            } else {
+                set default [expr {$inA ? "A" : "B"}]
+            }
+            lappend rows [dict create type cursor path $p date "" valA $vA valB $vB action $default]
+        }
+        return $rows
+    }
+
+    # Emits one daily-stats row for a (pathA,pathB,date) triple - pathA/pathB
+    # are equal for a normal exact-path match, different for a by-filename
+    # match. Shared by both branches of reconcile-diff-daily below.
+    proc reconcile-diff-daily-rows {ddA ddB pathA pathB} {
+        set rows {}
+        set dates {}
+        foreach d [dict keys $ddA] { dict set dates $d 1 }
+        foreach d [dict keys $ddB] { dict set dates $d 1 }
+        foreach d [lsort [dict keys $dates]] {
+            set cA [expr {[dict exists $ddA $d] ? [dict get $ddA $d] : 0}]
+            set cB [expr {[dict exists $ddB $d] ? [dict get $ddB $d] : 0}]
+            if {$cA == $cB} continue
+            set default [expr {$cB > $cA ? "B" : "A"}]
+            lappend rows [dict create type daily path $pathA pathB $pathB date $d valA $cA valB $cB action $default]
+        }
+        return $rows
+    }
+
+    # One row per (path,date) with a differing word count. Default resolution
+    # is the larger count - same high-water-mark spirit as daily-cleanup.
+    #
+    # `byname` (opt-in, see reconcile-dialog): a path recorded through two
+    # different sync roots (different mount point, symlink vs real path...)
+    # never looks like the same key to the plain per-path match below, so it
+    # shows up as two unrelated "only in A" / "only in B" entries instead of
+    # one real diff. When on, paths whose *basename* is unique on both sides
+    # are matched to each other first (pathA kept for A, pathB for B - never
+    # unified into a single key, since renaming isn't the intent here) and
+    # excluded from the per-path pass; ambiguous basenames (0 or 2+ matches
+    # on either side) are left to the per-path pass untouched.
+    proc reconcile-diff-daily {dataA dataB {byname 0}} {
+        set dA [dict get $dataA daily]
+        set dB [dict get $dataB daily]
+        set rows {}
+        set matchedA {}
+        set matchedB {}
+
+        if {$byname} {
+            set bynameA {}
+            set bynameB {}
+            foreach p [dict keys $dA] { dict lappend bynameA [file tail $p] $p }
+            foreach p [dict keys $dB] { dict lappend bynameB [file tail $p] $p }
+            foreach name [lsort [dict keys $bynameA]] {
+                if {![dict exists $bynameB $name]} continue
+                set candA [dict get $bynameA $name]
+                set candB [dict get $bynameB $name]
+                if {[llength $candA] != 1 || [llength $candB] != 1} continue
+                set pA [lindex $candA 0]
+                set pB [lindex $candB 0]
+                if {$pA eq $pB} continue
+                dict set matchedA $pA 1
+                dict set matchedB $pB 1
+                lappend rows {*}[reconcile-diff-daily-rows [dict get $dA $pA] [dict get $dB $pB] $pA $pB]
+            }
+        }
+
+        set paths {}
+        foreach k [dict keys $dA] { if {![dict exists $matchedA $k]} { dict set paths $k 1 } }
+        foreach k [dict keys $dB] { if {![dict exists $matchedB $k]} { dict set paths $k 1 } }
+        foreach p [lsort [dict keys $paths]] {
+            set ddA [expr {[dict exists $dA $p] ? [dict get $dA $p] : {}}]
+            set ddB [expr {[dict exists $dB $p] ? [dict get $dB $p] : {}}]
+            lappend rows {*}[reconcile-diff-daily-rows $ddA $ddB $p $p]
+        }
+        return $rows
+    }
+
+    # One row per path present on only one side of a favorites/recent list.
+    # Default resolution propagates presence to the other side (union).
+    proc reconcile-diff-list {dataA dataB key} {
+        set setA [dict get $dataA $key]
+        set setB [dict get $dataB $key]
+        set all {}
+        foreach p $setA { dict set all $p 1 }
+        foreach p $setB { dict set all $p 1 }
+        set rows {}
+        foreach p [lsort [dict keys $all]] {
+            set inA [expr {[lsearch -exact $setA $p] >= 0}]
+            set inB [expr {[lsearch -exact $setB $p] >= 0}]
+            if {$inA && $inB} continue
+            set default [expr {$inA ? "A" : "B"}]
+            lappend rows [dict create type $key path $p date "" valA $inA valB $inB action $default]
+        }
+        return $rows
+    }
+
+    # Applies every non-SKIP row's chosen side onto both in-memory copies -
+    # the resolved value is always one of the two existing values, never
+    # invented, so a side that already holds it is left untouched by design.
+    # Picking the side whose value is "absent" (empty cursor, count of 0,
+    # not-present in a list) removes the entry from both copies instead of
+    # writing a hollow placeholder - this is what makes "Utiliser B" on a
+    # cursor/favorite that only exists in A behave as "converge on B",
+    # not a silent no-op or (for cursors) a corrupt [,] entry on disk.
+    proc reconcile-apply {dataA dataB rows} {
+        set mergedA $dataA
+        set mergedB $dataB
+        foreach row $rows {
+            set act [dict get $row action]
+            if {$act eq "SKIP"} continue
+            set p [dict get $row path]
+            switch -- [dict get $row type] {
+                cursor {
+                    set val [expr {$act eq "A" ? [dict get $row valA] : [dict get $row valB]}]
+                    foreach side {mergedA mergedB} {
+                        upvar 0 $side dd
+                        if {$val eq ""} {
+                            catch { dict unset dd cursors $p }
+                        } else {
+                            dict set dd cursors $p $val
+                        }
+                    }
+                }
+                daily {
+                    set d [dict get $row date]
+                    set val [expr {$act eq "A" ? [dict get $row valA] : [dict get $row valB]}]
+                    # pathB differs from path (=pathA) only for a by-filename
+                    # match (see reconcile-diff-daily) - each side is written
+                    # under its own key, never unified into a single path.
+                    set pB [expr {[dict exists $row pathB] ? [dict get $row pathB] : $p}]
+                    if {$val == 0} {
+                        catch { dict unset mergedA daily $p $d }
+                        catch { dict unset mergedB daily $pB $d }
+                    } else {
+                        dict set mergedA daily $p $d $val
+                        dict set mergedB daily $pB $d $val
+                    }
+                }
+                favorites - recent {
+                    set key [dict get $row type]
+                    set resolved [expr {$act eq "A" ? [dict get $row valA] : [dict get $row valB]}]
+                    foreach side {mergedA mergedB} {
+                        upvar 0 $side dd
+                        set lst [dict get $dd $key]
+                        set idx [lsearch -exact $lst $p]
+                        if {$resolved && $idx < 0} {
+                            dict set dd $key [linsert $lst end $p]
+                        } elseif {!$resolved && $idx >= 0} {
+                            dict set dd $key [lreplace $lst $idx $idx]
+                        }
+                    }
+                }
+            }
+        }
+        return [list $mergedA $mergedB]
+    }
+
+    # Writes back only the file(s) whose merged content actually differs from
+    # what was loaded - a session that resolves everything toward B never
+    # touches file A, and vice versa. Returns the list of paths written.
+    proc reconcile-save {pathA pathB dataA dataB mergedA mergedB} {
+        set changed {}
+        if {$mergedA ne $dataA} { state-file-write $pathA $mergedA; lappend changed $pathA }
+        if {$mergedB ne $dataB} { state-file-write $pathB $mergedB; lappend changed $pathB }
+        return $changed
+    }
+
+    # --- dialog (widgets) --------------------------------------------------------
+
+    # `file normalize` resolves symlinks, so a path recorded through a
+    # symlinked folder shows up reconstituted to its real location - hard to
+    # recognize at a glance. When ::reconcile_relative_var is on and the path
+    # sits under ::reconcile_root (same root used by the cwd filter above),
+    # display it relative to that root instead of the fully resolved path.
+    proc reconcile-display-path {path} {
+        if {!$::reconcile_relative_var} { return $path }
+        set root [file normalize $::reconcile_root]
+        set norm [file normalize $path]
+        if {$norm eq $root} { return "." }
+        set prefix "$root[file separator]"
+        set plen [string length $prefix]
+        if {[string length $norm] > $plen && [string range $norm 0 [expr {$plen - 1}]] eq $prefix} {
+            return [string range $norm $plen end]
+        }
+        return $path
+    }
+
+    proc reconcile-row-text {row} {
+        set path [reconcile-display-path [dict get $row path]]
+        set act  [dict get $row action]
+        set mark [expr {$act eq "A" ? "A" : ($act eq "B" ? "B" : "-")}]
+        switch -- [dict get $row type] {
+            cursor {
+                lassign [dict get $row valA] ay ax
+                lassign [dict get $row valB] by bx
+                set da [expr {$ay eq "" ? "-" : "$ay,$ax"}]
+                set db [expr {$by eq "" ? "-" : "$by,$bx"}]
+                return [format {[%s] %-50s  A:%-8s  B:%-8s} $mark $path $da $db]
+            }
+            daily {
+                set rawB [dict get $row pathB]
+                if {$rawB ne [dict get $row path]} {
+                    set pathB [reconcile-display-path $rawB]
+                    return [format {[%s] %-40s (B: %s) %-11s  A:%-6s  B:%-6s} $mark $path $pathB \
+                        [dict get $row date] [dict get $row valA] [dict get $row valB]]
+                }
+                return [format {[%s] %-40s %-11s  A:%-6s  B:%-6s} $mark $path [dict get $row date] \
+                    [dict get $row valA] [dict get $row valB]]
+            }
+            favorites - recent {
+                set where [expr {[dict get $row valA] ? [t reconcile_present_a_only] : [t reconcile_present_b_only]}]
+                return [format {[%s] %-50s  %s} $mark $path $where]
+            }
+        }
+    }
+
+    # Section visibility: cursors/daily stats/favorites/recent are each
+    # gated by their own checkbox (see reconcile-dialog) - unchecked means
+    # "leave this side alone", so reconcile-on-apply skips those rows
+    # entirely rather than silently applying their default action.
+    proc reconcile-section-enabled {ids_var} {
+        switch -- $ids_var {
+            reconcile_ids_cursor { return $::reconcile_show_cursors }
+            reconcile_ids_daily  { return $::reconcile_show_stats }
+            reconcile_ids_fav    { return $::reconcile_show_favorites }
+            reconcile_ids_recent { return $::reconcile_show_recent }
+            default { return 1 }
+        }
+    }
+
+    proc reconcile-rebuild {lst} {
+        $lst delete 0 end
+        array unset ::reconcile_index
+        set filter $::reconcile_filter_var
+        set root   $::reconcile_root
+        set shown 0
+        foreach {label ids_var} [list \
+            [t reconcile_section_cursors]   reconcile_ids_cursor \
+            [t reconcile_section_daily]     reconcile_ids_daily \
+            [t reconcile_section_favorites] reconcile_ids_fav \
+            [t reconcile_section_recent]    reconcile_ids_recent \
+        ] {
+            if {![reconcile-section-enabled $ids_var]} continue
+            set ids [set ::$ids_var]
+            set shown_ids {}
+            foreach id $ids {
+                set row $::reconcile_row($id)
+                if {$filter && ![reconcile-under-root [dict get $row path] $root]} continue
+                lappend shown_ids $id
+            }
+            if {![llength $shown_ids]} continue
+            $lst insert end "== $label =="
+            foreach id $shown_ids {
+                set i [$lst index end]
+                $lst insert end [reconcile-row-text $::reconcile_row($id)]
+                set ::reconcile_index($i) $id
+                incr shown
+            }
+        }
+        if {!$shown} { $lst insert end "  [t reconcile_no_diff]" }
+    }
+
+    # Unlike the show/hide checkboxes above (pure display filters over rows
+    # already diffed once in reconcile-dialog), toggling "match by filename"
+    # changes which rows exist in the first place, so the daily section has
+    # to be re-diffed from scratch - any in-progress A/B/Skip choices on
+    # daily rows are lost, cursors/favorites/recent are untouched.
+    proc reconcile-rebuild-daily {lst} {
+        foreach id $::reconcile_ids_daily { catch { unset ::reconcile_row($id) } }
+        set ::reconcile_ids_daily {}
+        foreach row [reconcile-diff-daily $::reconcile_dataA $::reconcile_dataB $::reconcile_daily_byname] {
+            set id $::reconcile_next_id
+            incr ::reconcile_next_id
+            set ::reconcile_row($id) $row
+            lappend ::reconcile_ids_daily $id
+        }
+        reconcile-rebuild $lst
+    }
+
+    proc reconcile-set-action {lst action} {
+        foreach i [$lst curselection] {
+            if {[info exists ::reconcile_index($i)]} {
+                set id $::reconcile_index($i)
+                dict set ::reconcile_row($id) action $action
+            }
+        }
+        reconcile-rebuild $lst
+    }
+
+    proc reconcile-close {w} {
+        catch { destroy $w }
+        if {[info exists ::reconcile_mode] && $::reconcile_mode} { exit 0 }
+    }
+
+    proc reconcile-type-enabled {type} {
+        switch -- $type {
+            cursor    { return $::reconcile_show_cursors }
+            daily     { return $::reconcile_show_stats }
+            favorites { return $::reconcile_show_favorites }
+            recent    { return $::reconcile_show_recent }
+            default   { return 1 }
+        }
+    }
+
+    proc reconcile-on-apply {w pathA pathB dataA dataB} {
+        set rows {}
+        foreach id [lsort -integer [array names ::reconcile_row]] {
+            set row $::reconcile_row($id)
+            if {![reconcile-type-enabled [dict get $row type]]} continue
+            lappend rows $row
+        }
+        lassign [reconcile-apply $dataA $dataB $rows] mergedA mergedB
+        set changed [reconcile-save $pathA $pathB $dataA $dataB $mergedA $mergedB]
+        if {[llength $changed]} {
+            tk_messageBox -icon info -message [format [t reconcile_summary_updated] [join $changed ", "]]
+        } else {
+            tk_messageBox -icon info -message [t reconcile_summary_none]
+        }
+        reconcile-close $w
+    }
+
+    proc reconcile-dialog {pathA pathB} {
+        set pathA [file normalize [tilde-expand $pathA]]
+        set pathB [file normalize [tilde-expand $pathB]]
+        foreach p [list $pathA $pathB] {
+            if {![file exists $p]} {
+                tk_messageBox -icon error -message [format [t reconcile_missing_file] $p]
+                return
+            }
+        }
+        set dataA [state-file-parse $pathA]
+        set dataB [state-file-parse $pathB]
+        set mtimeA [file mtime $pathA]
+        set mtimeB [file mtime $pathB]
+        # Kept as globals so reconcile-rebuild-daily can re-diff the daily
+        # section on its own, without needing the full dialog setup again.
+        set ::reconcile_dataA $dataA
+        set ::reconcile_dataB $dataB
+
+        array unset ::reconcile_row
+        set ::reconcile_ids_cursor {}
+        set ::reconcile_ids_daily  {}
+        set ::reconcile_ids_fav    {}
+        set ::reconcile_ids_recent {}
+        set nid 0
+        foreach row [reconcile-diff-cursors $dataA $dataB $mtimeA $mtimeB] {
+            set ::reconcile_row($nid) $row; lappend ::reconcile_ids_cursor $nid; incr nid
+        }
+        foreach row [reconcile-diff-daily $dataA $dataB] {
+            set ::reconcile_row($nid) $row; lappend ::reconcile_ids_daily $nid; incr nid
+        }
+        foreach row [reconcile-diff-list $dataA $dataB favorites] {
+            set ::reconcile_row($nid) $row; lappend ::reconcile_ids_fav $nid; incr nid
+        }
+        foreach row [reconcile-diff-list $dataA $dataB recent] {
+            set ::reconcile_row($nid) $row; lappend ::reconcile_ids_recent $nid; incr nid
+        }
+        set ::reconcile_next_id $nid
+
+        set ::reconcile_filter_var   0
+        set ::reconcile_root [pwd]
+        set ::reconcile_relative_var 0
+        set ::reconcile_show_stats     1
+        set ::reconcile_show_cursors   0
+        set ::reconcile_show_favorites 1
+        set ::reconcile_show_recent    0
+        set ::reconcile_daily_byname   0
+
+        set w .reconcile
+        catch { destroy $w }
+        toplevel $w -bg $::bg
+        wm title $w [t reconcile_title]
+        wm geometry $w 760x520
+        # No `wm transient $w .` here: reconcile mode withdraws `.` (there is
+        # no browser to come back to), and a transient window whose master is
+        # withdrawn stays stuck at a 1x1 size on at least some window managers
+        # (reproduced headless under Xvfb with no WM at all).
+        wm protocol $w WM_DELETE_WINDOW [list reconcile-close $w]
+
+        frame $w.top -bg $::bg
+        pack $w.top -fill x -padx 8 -pady 6
+        label $w.top.la -text "[t reconcile_file_a] $pathA" -font $::font_sm -bg $::bg -fg $::fg -anchor w
+        label $w.top.lb -text "[t reconcile_file_b] $pathB" -font $::font_sm -bg $::bg -fg $::fg -anchor w
+        pack $w.top.la $w.top.lb -fill x
+        checkbutton $w.top.filter -text [t reconcile_filter_cwd] -font $::font_sm \
+            -bg $::bg -fg $::fg -selectcolor $::bg_bar -variable ::reconcile_filter_var \
+            -command [list reconcile-rebuild $w.mid.lst]
+        pack $w.top.filter -anchor w -pady {4 0}
+        checkbutton $w.top.relative -text [t reconcile_show_relative] -font $::font_sm \
+            -bg $::bg -fg $::fg -selectcolor $::bg_bar -variable ::reconcile_relative_var \
+            -command [list reconcile-rebuild $w.mid.lst]
+        pack $w.top.relative -anchor w
+
+        frame $w.top.sections -bg $::bg
+        pack $w.top.sections -anchor w -pady {2 0}
+        checkbutton $w.top.sections.stats -text [t reconcile_show_stats] -font $::font_sm \
+            -bg $::bg -fg $::fg -selectcolor $::bg_bar -variable ::reconcile_show_stats \
+            -command [list reconcile-rebuild $w.mid.lst]
+        checkbutton $w.top.sections.cursors -text [t reconcile_show_cursors] -font $::font_sm \
+            -bg $::bg -fg $::fg -selectcolor $::bg_bar -variable ::reconcile_show_cursors \
+            -command [list reconcile-rebuild $w.mid.lst]
+        checkbutton $w.top.sections.favorites -text [t reconcile_show_favorites] -font $::font_sm \
+            -bg $::bg -fg $::fg -selectcolor $::bg_bar -variable ::reconcile_show_favorites \
+            -command [list reconcile-rebuild $w.mid.lst]
+        checkbutton $w.top.sections.recent -text [t reconcile_show_recent] -font $::font_sm \
+            -bg $::bg -fg $::fg -selectcolor $::bg_bar -variable ::reconcile_show_recent \
+            -command [list reconcile-rebuild $w.mid.lst]
+        pack $w.top.sections.stats $w.top.sections.cursors $w.top.sections.favorites \
+            $w.top.sections.recent -side left -padx {0 10}
+
+        checkbutton $w.top.byname -text [t reconcile_daily_byname] -font $::font_sm \
+            -bg $::bg -fg $::fg -selectcolor $::bg_bar -variable ::reconcile_daily_byname \
+            -command [list reconcile-rebuild-daily $w.mid.lst]
+        pack $w.top.byname -anchor w
+
+        frame $w.mid -bg $::bg
+        pack $w.mid -fill both -expand 1 -padx 8 -pady 4
+        listbox $w.mid.lst -font $::font_sm -selectmode extended -bg $::bg_bar -fg $::fg \
+            -yscrollcommand [list $w.mid.sb set]
+        scrollbar $w.mid.sb -orient vertical -command [list $w.mid.lst yview]
+        pack $w.mid.sb -side right -fill y
+        pack $w.mid.lst -side left -fill both -expand 1
+
+        frame $w.act -bg $::bg
+        pack $w.act -fill x -padx 8 -pady 4
+        button $w.act.a    -text [t reconcile_use_a] -font $::font_sm \
+            -command [list reconcile-set-action $w.mid.lst A]
+        button $w.act.b    -text [t reconcile_use_b] -font $::font_sm \
+            -command [list reconcile-set-action $w.mid.lst B]
+        button $w.act.skip -text [t reconcile_skip]  -font $::font_sm \
+            -command [list reconcile-set-action $w.mid.lst SKIP]
+        pack $w.act.a $w.act.b $w.act.skip -side left -padx 2
+
+        frame $w.btm -bg $::bg
+        pack $w.btm -fill x -padx 8 -pady 8
+        button $w.btm.apply -text [t profile_config_apply]  -font $::font_sm \
+            -command [list reconcile-on-apply $w $pathA $pathB $dataA $dataB]
+        button $w.btm.close -text [t profile_config_cancel] -font $::font_sm \
+            -command [list reconcile-close $w]
+        pack $w.btm.close $w.btm.apply -side right -padx 4
+
+        reconcile-rebuild $w.mid.lst
+        update
+        grab $w
+        bind $w.mid.lst <KeyPress-q> "[list reconcile-close $w]; break"
+        bind $w <Control-h> [list reconcile-close $w]
+        focus $w.mid.lst
+    }
+
+}
 
 # ===========================================================================
 # gui.tcl
@@ -6135,62 +6849,71 @@ pack .br.bar.help -in .br.bar.left -side top -fill both -expand 0
 set _hover_bg [lindex [theme-colors] 6]
 .br.bar.help tag configure link_hover -background $_hover_bg
 
-# Build help bar with clickable shortcuts
-set _shortcuts {}
-foreach {char cmd key} {
-    h help-dialog br_key_help
-    n br-new br_key_new
-    t open-scratchpad br_key_scratchpad
-    f br-toggle-favorite br_key_fav
-    s br-stats br_key_stats
-    b br-backup br_key_backup
-    d br-delete br_key_delete
-    r br-rename br_key_rename
-    i br-info-shortcut br_key_info
-    / br-filter-begin br_key_filter
-} {
-    set label "$char:[t $key]"
-    lappend _shortcuts [list $label $cmd]
-}
-if {[info procs br-analyse-shortcut] ne ""} {
-    lappend _shortcuts [list "a:[t br_key_analyse]" "br-analyse-shortcut"]
-}
-if {[info procs word-occurrences-dialog] ne ""} {
-    lappend _shortcuts [list "w:[t br_key_words]" "word-occurrences-dialog"]
-}
-if {[info procs profile-config-dialog] ne ""} {
-    lappend _shortcuts [list "c:[t br_key_config]" "profile-config-dialog"]
-}
-foreach {char cmd key} {
-    z br-reload br_key_reload
-    q quit-app br_key_quit
-} {
-    set label "$char:[t $key]"
-    lappend _shortcuts [list $label $cmd]
-}
-lappend _shortcuts [list "$::cfg_lbl_toc:[t br_key_sections]" "toc-dialog"]
-
-# Populate the help bar with clickable links
-.br.bar.help configure -state normal
-.br.bar.help delete 1.0 end
-set _idx 0
-foreach item $_shortcuts {
-    lassign $item label cmd
-    if {$_idx == 7} {
-        .br.bar.help insert end "\n"
+# Build help bar with clickable shortcuts - a proc (not inline script code)
+# so a language change can rebuild it live (see profile-config-dialog's Apply
+# button in gui-config.tcl) without needing a full process restart: this is
+# the only persistent widget whose text is fixed at build time instead of
+# being recomputed on every redraw (unlike the browser list itself, whose
+# headers/labels already come from a fresh [t ...] call each time br-refresh
+# runs).
+proc br-build-help-bar {} {
+    set shortcuts {}
+    foreach {char cmd key} {
+        h help-dialog br_key_help
+        n br-new br_key_new
+        t open-scratchpad br_key_scratchpad
+        f br-toggle-favorite br_key_fav
+        s br-stats br_key_stats
+        b br-backup br_key_backup
+        d br-delete br_key_delete
+        r br-rename br_key_rename
+        i br-info-shortcut br_key_info
+        / br-filter-begin br_key_filter
+    } {
+        set label "$char:[t $key]"
+        lappend shortcuts [list $label $cmd]
     }
-    set start [.br.bar.help index end-1c]
-    .br.bar.help insert end "$label  "
-    set end [.br.bar.help index end-3c]
-    set tag_name "link_$_idx"
-    .br.bar.help tag add $tag_name $start $end
-    .br.bar.help tag bind $tag_name <Enter> [list .br.bar.help tag add link_hover $start $end]
-    .br.bar.help tag bind $tag_name <Leave> [list .br.bar.help tag remove link_hover $start $end]
-    .br.bar.help tag bind $tag_name <Button-1> [list $cmd]
-    .br.bar.help tag bind $tag_name <Motion> [list .br.bar.help configure -cursor hand2]
-    incr _idx
+    if {[info procs br-analyse-shortcut] ne ""} {
+        lappend shortcuts [list "a:[t br_key_analyse]" "br-analyse-shortcut"]
+    }
+    if {[info procs word-occurrences-dialog] ne ""} {
+        lappend shortcuts [list "w:[t br_key_words]" "word-occurrences-dialog"]
+    }
+    if {[info procs profile-config-dialog] ne ""} {
+        lappend shortcuts [list "c:[t br_key_config]" "profile-config-dialog"]
+    }
+    foreach {char cmd key} {
+        z br-reload br_key_reload
+        q quit-app br_key_quit
+    } {
+        set label "$char:[t $key]"
+        lappend shortcuts [list $label $cmd]
+    }
+    lappend shortcuts [list "$::cfg_lbl_toc:[t br_key_sections]" "toc-dialog"]
+
+    # Populate the help bar with clickable links
+    .br.bar.help configure -state normal
+    .br.bar.help delete 1.0 end
+    set idx 0
+    foreach item $shortcuts {
+        lassign $item label cmd
+        if {$idx == 7} {
+            .br.bar.help insert end "\n"
+        }
+        set start [.br.bar.help index end-1c]
+        .br.bar.help insert end "$label  "
+        set end [.br.bar.help index end-3c]
+        set tag_name "link_$idx"
+        .br.bar.help tag add $tag_name $start $end
+        .br.bar.help tag bind $tag_name <Enter> [list .br.bar.help tag add link_hover $start $end]
+        .br.bar.help tag bind $tag_name <Leave> [list .br.bar.help tag remove link_hover $start $end]
+        .br.bar.help tag bind $tag_name <Button-1> [list $cmd]
+        .br.bar.help tag bind $tag_name <Motion> [list .br.bar.help configure -cursor hand2]
+        incr idx
+    }
+    .br.bar.help configure -state disabled
 }
-.br.bar.help configure -state disabled
+br-build-help-bar
 
 label .br.bar.cnt -textvariable ::br_status \
     -bg $bg_bar -fg $fg_bar -font $font_sm -anchor e -padx 8 -pady $bar_pady
@@ -7116,6 +7839,9 @@ proc gui-status-update {} {
         }
         if {[info procs synonyms-dialog] ne ""} {
             append ::ed_bar_center "  y: synonyms"
+        }
+        if {[info procs profile-config-dialog] ne ""} {
+            append ::ed_bar_center "  c: config"
         }
         set ::ed_bar_right ""
         return
@@ -8469,6 +9195,13 @@ proc gui-handle-keypress {key} {
             set ::gui_cmd_mode 0
             ed-status
             close-editor 1
+            return 1
+        } elseif {$key eq "c" || $key eq "C"} {
+            if {[info procs profile-config-dialog] ne ""} {
+                profile-config-dialog
+            }
+            set ::gui_cmd_mode 0
+            ed-status
             return 1
         }
         # Pour les autres touches non reconnues, reste en mode modal
@@ -9857,12 +10590,13 @@ proc tui-browser {} {
         set shown {}
         if {$_subnav && $cwd ne ""} {
             lappend entries [list header $cwd ""]
-            lappend entries [list updir [file dirname $cwd] ".."]
-            foreach d [list-subdirs $cwd] { lappend entries [list dir $cwd $d] }
-            foreach f [list-docs $cwd] {
-                if {![br-filter-match $f]} continue
-                lappend entries [list file $cwd $f]
-                incr fcount
+            foreach e [nav-dir-entries $cwd] {
+                lassign $e etype edir ename
+                if {$etype eq "file"} {
+                    if {![br-filter-match $ename]} continue
+                    incr fcount
+                }
+                lappend entries $e
             }
         } else {
             foreach dir [br-dirs] {
@@ -9981,6 +10715,11 @@ proc tui-browser {} {
         }
         set cfi [expr {$nf > 0 ? [lindex $fidx $sel] : -1}]
         set ctype [expr {$cfi >= 0 ? [lindex [lindex $entries $cfi] 0] : ""}]
+        if {$key eq $::cfg_tui_open} {
+            set _picked [tui-open-dialog $rows $cols [tui-active-dir $entries $cfi]]
+            if {$_picked ne ""} { return $_picked }
+            continue
+        }
         switch -- $key {
             q - "\x11" {
                 lassign [tui-size] rows cols
@@ -10227,6 +10966,88 @@ proc tui-toc {lines rows cols {cy 1} {filepath ""}} {
             END      { set sel [expr {$nh-1}] }
             ENTER    { if {$filepath ne ""} { dict set ::session_headings $filepath $sel }
                        return [lindex $headings $sel] }
+        }
+    }
+}
+
+# Floating "open file" picker, drawn as a bordered box over the editor's
+# current screen content (does not clear it) - the caller is responsible for
+# a full clear + forced redraw once this returns, to erase the box (same
+# pattern already used after s/w/a/y in tui-editor's command mode). Navigates
+# the filesystem freely from $start (default ::DOCS_DIR_DEFAULT), reusing
+# nav-dir-entries (src/common.tcl). Returns an absolute file path, or ""
+# if cancelled (ESC/q).
+proc tui-open-dialog {rows cols {start ""}} {
+    set dir [file normalize [expr {$start ne "" ? $start : $::DOCS_DIR_DEFAULT}]]
+    set bw [expr {max(20, min(56, $cols-4))}]
+    if {$bw > $cols} { set bw $cols }
+    set bh [expr {max(6, min(18, $rows-4))}]
+    if {$bh > $rows} { set bh $rows }
+    set top    [expr {max(0, ($rows-$bh)/2)}]
+    set left   [expr {max(0, ($cols-$bw)/2)}]
+    set usable [expr {$bh-2}]
+    set sel 0; set scroll 0
+    while 1 {
+        set entries [nav-dir-entries $dir]
+        set n [llength $entries]
+        set sel [expr {max(0,min($sel,$n-1))}]
+        if {$sel < $scroll}            { set scroll $sel }
+        if {$sel >= $scroll + $usable} { set scroll [expr {$sel - $usable + 1}] }
+        if {$scroll < 0} { set scroll 0 }
+
+        set disp  [string map [list $::HOME_DIR ~] $dir]
+        set avail [expr {$bw-4}]
+        if {[string length $disp] > $avail} {
+            set disp "...[string range $disp [expr {[string length $disp]-$avail+3}] end]"
+        }
+        set title " $disp "
+        set fill [expr {$bw-2-[string length $title]}]
+        if {$fill < 0} { set title [string range $title 0 [expr {$bw-3}]]; set fill 0 }
+        tui-move $top $left
+        puts -nonewline "\u250c$title[string repeat \u2500 $fill]\u2510"
+
+        for {set i 0} {$i < $usable} {incr i} {
+            set idx [expr {$scroll+$i}]
+            tui-move [expr {$top+1+$i}] $left
+            puts -nonewline "\u2502"
+            if {$idx < $n} {
+                lassign [lindex $entries $idx] etype edir ename
+                set edisp [expr {$etype eq "updir" ? ".." : ($etype eq "dir" ? "${ename}/" : $ename)}]
+                set row " [string range $edisp 0 [expr {$bw-4}]]"
+                append row [string repeat " " [expr {max(0,$bw-2-[string length $row])}]]
+                if {$idx == $sel} { tui-attr reverse }
+                puts -nonewline $row
+                if {$idx == $sel} { tui-attr off }
+            } else {
+                puts -nonewline [string repeat " " [expr {$bw-2}]]
+            }
+            puts -nonewline "\u2502"
+        }
+        tui-move [expr {$top+$bh-1}] $left
+        puts -nonewline "\u2514[string repeat \u2500 [expr {$bw-2}]]\u2518"
+        tui-bar [expr {$rows-1}] "  ENTER open   BACKSPACE up   ESC cancel" "" $cols
+        flush stdout
+
+        set key [tui-getch]
+        switch -- $key {
+            ESC - q  { return "" }
+            UP - k   { if {$sel > 0} { incr sel -1 } }
+            DOWN - j { if {$sel < $n-1} { incr sel 1 } }
+            HOME     { set sel 0 }
+            END      { set sel [expr {max(0,$n-1)}] }
+            BACKSPACE - LEFT {
+                set dir [file dirname $dir]; set sel 0; set scroll 0
+            }
+            ENTER {
+                lassign [lindex $entries $sel] etype edir ename
+                if {$etype eq "updir"} {
+                    set dir [file dirname $dir]; set sel 0; set scroll 0
+                } elseif {$etype eq "dir"} {
+                    set dir [file normalize [file join $edir $ename]]; set sel 0; set scroll 0
+                } else {
+                    return [file join $edir $ename]
+                }
+            }
         }
     }
 }
@@ -11128,14 +11949,23 @@ proc tui-editor {filepath {init_state {}}} {
                         }
                     }
                 } elseif {$key eq $::cfg_tui_open} {
-                    set _rsl [expr {$_fswap==2 ? $lines : $split_r_lines}]
-                    set _rsd [expr {$_fswap==2 ? $dirty : $split_r_dirty}]
-                    set _rsf [expr {$_fswap==2 ? $filepath : $split_r_fp}]
-                    tui-split-save-right $split $::ws_n $_rsl $_rsd $_rsf
-                    if {$filepath ne "" && !$readonly} { tui-save-file $filepath $lines; daily-update $wc_cached; cursor-put $filepath $cy $cx }
-                    set ::session_file ""; set dirty 0
-                    if {$::ws_n == 2} { return "__ws2_open__" }
-                    return
+                    lassign [tui-size] rows cols
+                    set _start [expr {$filepath ne "" ? [file dirname $filepath] : ""}]
+                    set _picked [tui-open-dialog $rows $cols $_start]
+                    puts -nonewline "\033\[2J\033\[H"; flush stdout
+                    set wrap_dirty 1
+                    if {$_picked eq ""} {
+                        set clear_sel 0
+                    } else {
+                        set _rsl [expr {$_fswap==2 ? $lines : $split_r_lines}]
+                        set _rsd [expr {$_fswap==2 ? $dirty : $split_r_dirty}]
+                        set _rsf [expr {$_fswap==2 ? $filepath : $split_r_fp}]
+                        tui-split-save-right $split $::ws_n $_rsl $_rsd $_rsf
+                        if {$filepath ne "" && !$readonly} { tui-save-file $filepath $lines; daily-update $wc_cached; cursor-put $filepath $cy $cx }
+                        set ::session_file ""; set dirty 0
+                        set ::tui_open_pick $_picked
+                        return "__open__"
+                    }
                 } elseif {$key eq $::cfg_tui_undo} {
                     if {!($::typewriter_mode && $::cfg_hemingway_mode) && [llength $undo_stack] > 0} {
                         lappend redo_stack [list $lines $cy $cx]
@@ -11629,7 +12459,7 @@ proc tui-ws-run {fp} {
     set ::tui_ws_bg [dict create filepath "" lines [list ""] cy 1 cx 0 dirty 0]
     set ::ws_n 1
     set ret [tui-editor $fp]
-    while {$ret eq "__ws_toggle__" || $ret eq "__ws2_open__"} {
+    while {$ret eq "__ws_toggle__" || $ret eq "__open__"} {
         if {$ret eq "__ws_toggle__"} {
             set ::ws_dual_mode 1
             set saved $::tui_ws_save
@@ -11652,11 +12482,8 @@ proc tui-ws-run {fp} {
             set next_fp [dict get $next filepath]
             set ret [tui-editor $next_fp $next]
         } else {
+            set new_fp $::tui_open_pick
             puts -nonewline "\033\[2J"; flush stdout
-            set new_fp [tui-browser]
-            if {$new_fp eq ""} { set ::ws_n 1; break }
-            puts -nonewline "\033\[2J"; flush stdout
-            if {$new_fp eq "__scratchpad__"} { set new_fp "" }
             set ret [tui-editor $new_fp]
         }
     }
@@ -11734,7 +12561,19 @@ if {$::no_gui} {
     # if {[file exists "writhdeck.png"]} {
     #     catch { wm iconphoto . [image create photo -file "writhdeck.png"] }
     # }
-    if {$::argc > 0} { show-editor [lindex $::argv 0] } else { show-browser }
+    if {$::reconcile_mode} {
+        if {[info procs reconcile-dialog] ne ""} {
+            wm withdraw .
+            reconcile-dialog $::reconcile_file_a $::reconcile_file_b
+        } else {
+            tk_messageBox -icon error -message "writhdeck: --reconcile is not available in this build (GUI_RECONCILE=no)"
+            exit 1
+        }
+    } elseif {$::argc > 0} {
+        show-editor [lindex $::argv 0]
+    } else {
+        show-browser
+    }
     if {$::cfg_key_error ne ""} {
         after 100 [list set-msg "key conflict: $::cfg_key_error"]
     }

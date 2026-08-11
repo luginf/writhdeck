@@ -62,6 +62,21 @@ proc br-filter-match {name} {
                                 [string tolower $name]] >= 0}]
 }
 
+# Navigation entries for a single directory: ".." (updir) + subfolders (dir)
+# + documents (file), in that order. Subfolder listing is skipped when
+# src/subdirs.tcl is absent or browser_subdirs is off (optional module, see
+# CLAUDE.browser.md); document filtering (browser_filter/browser_show_all) is
+# already applied by list-docs. Shared by tui-browser's single-folder nav
+# view and tui-open-dialog.
+proc nav-dir-entries {dir} {
+    set out [list [list updir [file dirname $dir] ".."]]
+    if {[info procs list-subdirs] ne "" && $::cfg_browser_subdirs} {
+        foreach d [list-subdirs $dir] { lappend out [list dir $dir $d] }
+    }
+    foreach f [list-docs $dir] { lappend out [list file $dir $f] }
+    return $out
+}
+
 proc br-dirs {} {
     if {$::DOCS_DIR ne $::DOCS_DIR_DEFAULT} {
         return [list $::DOCS_DIR $::DOCS_DIR_DEFAULT]

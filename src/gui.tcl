@@ -55,62 +55,71 @@ pack .br.bar.help -in .br.bar.left -side top -fill both -expand 0
 set _hover_bg [lindex [theme-colors] 6]
 .br.bar.help tag configure link_hover -background $_hover_bg
 
-# Build help bar with clickable shortcuts
-set _shortcuts {}
-foreach {char cmd key} {
-    h help-dialog br_key_help
-    n br-new br_key_new
-    t open-scratchpad br_key_scratchpad
-    f br-toggle-favorite br_key_fav
-    s br-stats br_key_stats
-    b br-backup br_key_backup
-    d br-delete br_key_delete
-    r br-rename br_key_rename
-    i br-info-shortcut br_key_info
-    / br-filter-begin br_key_filter
-} {
-    set label "$char:[t $key]"
-    lappend _shortcuts [list $label $cmd]
-}
-if {[info procs br-analyse-shortcut] ne ""} {
-    lappend _shortcuts [list "a:[t br_key_analyse]" "br-analyse-shortcut"]
-}
-if {[info procs word-occurrences-dialog] ne ""} {
-    lappend _shortcuts [list "w:[t br_key_words]" "word-occurrences-dialog"]
-}
-if {[info procs profile-config-dialog] ne ""} {
-    lappend _shortcuts [list "c:[t br_key_config]" "profile-config-dialog"]
-}
-foreach {char cmd key} {
-    z br-reload br_key_reload
-    q quit-app br_key_quit
-} {
-    set label "$char:[t $key]"
-    lappend _shortcuts [list $label $cmd]
-}
-lappend _shortcuts [list "$::cfg_lbl_toc:[t br_key_sections]" "toc-dialog"]
-
-# Populate the help bar with clickable links
-.br.bar.help configure -state normal
-.br.bar.help delete 1.0 end
-set _idx 0
-foreach item $_shortcuts {
-    lassign $item label cmd
-    if {$_idx == 7} {
-        .br.bar.help insert end "\n"
+# Build help bar with clickable shortcuts - a proc (not inline script code)
+# so a language change can rebuild it live (see profile-config-dialog's Apply
+# button in gui-config.tcl) without needing a full process restart: this is
+# the only persistent widget whose text is fixed at build time instead of
+# being recomputed on every redraw (unlike the browser list itself, whose
+# headers/labels already come from a fresh [t ...] call each time br-refresh
+# runs).
+proc br-build-help-bar {} {
+    set shortcuts {}
+    foreach {char cmd key} {
+        h help-dialog br_key_help
+        n br-new br_key_new
+        t open-scratchpad br_key_scratchpad
+        f br-toggle-favorite br_key_fav
+        s br-stats br_key_stats
+        b br-backup br_key_backup
+        d br-delete br_key_delete
+        r br-rename br_key_rename
+        i br-info-shortcut br_key_info
+        / br-filter-begin br_key_filter
+    } {
+        set label "$char:[t $key]"
+        lappend shortcuts [list $label $cmd]
     }
-    set start [.br.bar.help index end-1c]
-    .br.bar.help insert end "$label  "
-    set end [.br.bar.help index end-3c]
-    set tag_name "link_$_idx"
-    .br.bar.help tag add $tag_name $start $end
-    .br.bar.help tag bind $tag_name <Enter> [list .br.bar.help tag add link_hover $start $end]
-    .br.bar.help tag bind $tag_name <Leave> [list .br.bar.help tag remove link_hover $start $end]
-    .br.bar.help tag bind $tag_name <Button-1> [list $cmd]
-    .br.bar.help tag bind $tag_name <Motion> [list .br.bar.help configure -cursor hand2]
-    incr _idx
+    if {[info procs br-analyse-shortcut] ne ""} {
+        lappend shortcuts [list "a:[t br_key_analyse]" "br-analyse-shortcut"]
+    }
+    if {[info procs word-occurrences-dialog] ne ""} {
+        lappend shortcuts [list "w:[t br_key_words]" "word-occurrences-dialog"]
+    }
+    if {[info procs profile-config-dialog] ne ""} {
+        lappend shortcuts [list "c:[t br_key_config]" "profile-config-dialog"]
+    }
+    foreach {char cmd key} {
+        z br-reload br_key_reload
+        q quit-app br_key_quit
+    } {
+        set label "$char:[t $key]"
+        lappend shortcuts [list $label $cmd]
+    }
+    lappend shortcuts [list "$::cfg_lbl_toc:[t br_key_sections]" "toc-dialog"]
+
+    # Populate the help bar with clickable links
+    .br.bar.help configure -state normal
+    .br.bar.help delete 1.0 end
+    set idx 0
+    foreach item $shortcuts {
+        lassign $item label cmd
+        if {$idx == 7} {
+            .br.bar.help insert end "\n"
+        }
+        set start [.br.bar.help index end-1c]
+        .br.bar.help insert end "$label  "
+        set end [.br.bar.help index end-3c]
+        set tag_name "link_$idx"
+        .br.bar.help tag add $tag_name $start $end
+        .br.bar.help tag bind $tag_name <Enter> [list .br.bar.help tag add link_hover $start $end]
+        .br.bar.help tag bind $tag_name <Leave> [list .br.bar.help tag remove link_hover $start $end]
+        .br.bar.help tag bind $tag_name <Button-1> [list $cmd]
+        .br.bar.help tag bind $tag_name <Motion> [list .br.bar.help configure -cursor hand2]
+        incr idx
+    }
+    .br.bar.help configure -state disabled
 }
-.br.bar.help configure -state disabled
+br-build-help-bar
 
 label .br.bar.cnt -textvariable ::br_status \
     -bg $bg_bar -fg $fg_bar -font $font_sm -anchor e -padx 8 -pady $bar_pady
@@ -1036,6 +1045,9 @@ proc gui-status-update {} {
         }
         if {[info procs synonyms-dialog] ne ""} {
             append ::ed_bar_center "  y: synonyms"
+        }
+        if {[info procs profile-config-dialog] ne ""} {
+            append ::ed_bar_center "  c: config"
         }
         set ::ed_bar_right ""
         return
@@ -2389,6 +2401,13 @@ proc gui-handle-keypress {key} {
             set ::gui_cmd_mode 0
             ed-status
             close-editor 1
+            return 1
+        } elseif {$key eq "c" || $key eq "C"} {
+            if {[info procs profile-config-dialog] ne ""} {
+                profile-config-dialog
+            }
+            set ::gui_cmd_mode 0
+            ed-status
             return 1
         }
         # Pour les autres touches non reconnues, reste en mode modal

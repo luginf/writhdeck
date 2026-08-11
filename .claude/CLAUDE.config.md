@@ -16,6 +16,8 @@ Hand-rolled JSON (no external parser):
 - `state-load` has a guard (`$::state_cache_valid`) — call `set ::state_cache_valid 0` to force reload.
 - Daily stats use a high-water mark: word deletions never reduce the count.
 
+**Portable state file (launch-directory override)** - `src/state.tcl`, right after `::STATE_FILE` is set to its default (`$DOCS_DIR_DEFAULT/.writhdeck.json`, or `WDECK.JSN` on DOS): if `[pwd]/[file tail $::STATE_FILE]` exists, it replaces `::STATE_FILE` entirely. Same pattern as `ini-load`'s launch-directory override (see INI parser section below), but simpler - one filename, no short-name candidate list, since the tail is already resolved for the current platform (DOS or not) by the time this check runs. Full substitution, not a merge: cursors/favorites/recent/daily stats accumulated in the default file are invisible while a local override is active, and the same document opened with vs. without the override forks into two independent histories. This is the intended way to carry per-project cursor position and writing stats alongside a portable `writhdeck.ini` (see the launch-directory override in the INI parser section below). Use `--reconcile fileA fileB` (GUI, `src/gui-reconcile.tcl`) to merge two forked histories back together, e.g. after syncing a project between machines.
+
 ## INI parser
 
 **Comment characters** — both `#` and `%` are accepted as comment characters:

@@ -227,6 +227,11 @@ key_open = Control-o
 # ... (all shortcuts configurable)
 ```
 
+**Portable config/state** — both the INI and the state file can travel with a project folder instead of the fixed `~/Documents/writhdeck/` location: drop one of the recognized names in the directory you launch WrithDeck from and it takes over entirely (no merge).
+
+- Config: `writhdec.ini`, `writhd.ini`, `wrid.ini`, or `writhdeck.ini` (first found wins; the short names are for 8.3 filesystems)
+- State (cursors, favorites, recents, daily stats): `.writhdeck.json` (or `WDECK.JSN` on the DOS build)
+
 Full documentation: See the in-app help (Ctrl+H) or [writhdeck_MANUAL.md](writhdeck_MANUAL.md).
 
 ## Performance

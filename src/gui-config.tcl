@@ -836,6 +836,12 @@ proc profile-config-dialog {} {
             set ::cfg_autosave_enabled  $autosave_en
             set ::cfg_autosave_interval $autosave_int
             set ::cfg_docs_dir          $docs_dir
+            if {$::cfg_docs_dir ne ""} {
+                set ::DOCS_DIR [file normalize [tilde-expand $::cfg_docs_dir]]
+                file mkdir $::DOCS_DIR
+            } else {
+                set ::DOCS_DIR $::DOCS_DIR_DEFAULT
+            }
             set ::cfg_browser_filter    $browser_filter
             set ::cfg_browser_show_all  $browser_show_all
             set ::cfg_browser_subdirs   $browser_subdirs
@@ -876,9 +882,10 @@ proc profile-config-dialog {} {
 
             if {$is_current_profile} {
                 profile-apply $profile
+                set f [list $::cfg_font_family $::cfg_font_size]
+                set ::font $f
+                catch {.br.mid.lst configure -font $f}
                 if {[info exists ::editor_open]} {
-                    set f [list $::cfg_font_family $::cfg_font_size]
-                    set ::font $f
                     catch {.ed.t configure -font $f}
                     foreach side {l r} {
                         catch {.ed.pw.${side}.t configure -font $f}
@@ -887,13 +894,28 @@ proc profile-config-dialog {} {
                     apply-line-spacing
                 }
             }
+            if {[info exists ::editor_open]} {
+                # Reschedule so a changed autosave_interval takes effect right
+                # away instead of waiting out whatever was left of the old one.
+                autosave-stop
+                autosave-start
+            }
 
             apply-theme
 
             catch {trace remove variable ::profile_config_profile write}
             catch {trace remove variable ::scheme_edit_name write}
             destroy .profile_config
-            br-reload
+
+            # Apply everything live in this same process instead of killing
+            # and relaunching it (br-reload): faster, and immune to the
+            # relaunch sometimes silently failing (fire-and-forget exec, see
+            # br-reload). br-build-help-bar re-localizes the one persistent
+            # widget whose text isn't already recomputed by br-refresh on
+            # every redraw (the browser's shortcut bar) - the only thing a
+            # language change actually needs rebuilt.
+            br-build-help-bar
+            br-refresh
         }
     pack $w.btns.apply -side left -padx 4
     button $w.btns.cancel -text [t profile_config_cancel] -font $::font_sm \

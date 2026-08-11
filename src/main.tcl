@@ -35,7 +35,19 @@ if {$::no_gui} {
     # if {[file exists "writhdeck.png"]} {
     #     catch { wm iconphoto . [image create photo -file "writhdeck.png"] }
     # }
-    if {$::argc > 0} { show-editor [lindex $::argv 0] } else { show-browser }
+    if {$::reconcile_mode} {
+        if {[info procs reconcile-dialog] ne ""} {
+            wm withdraw .
+            reconcile-dialog $::reconcile_file_a $::reconcile_file_b
+        } else {
+            tk_messageBox -icon error -message "writhdeck: --reconcile is not available in this build (GUI_RECONCILE=no)"
+            exit 1
+        }
+    } elseif {$::argc > 0} {
+        show-editor [lindex $::argv 0]
+    } else {
+        show-browser
+    }
     if {$::cfg_key_error ne ""} {
         after 100 [list set-msg "key conflict: $::cfg_key_error"]
     }

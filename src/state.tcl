@@ -16,6 +16,15 @@ if {$::tcl_platform(os) eq "msdosdjgpp"} {
     set ::STATE_FILE [file join $::DOCS_DIR_DEFAULT "WDECK.JSN"]
 }
 # <<< DOS-ONLY
+# Portable override, same logic as ini-load (src/config.tcl): if the
+# LAUNCH directory ([pwd], not where the script lives) already has a
+# state file of that name, it entirely replaces the default one
+# (cursors, favorites, recent, daily stats) - full substitution, not a
+# merge. Reuses [file tail $::STATE_FILE] so it also matches WDECK.JSN
+# on DOS without a separate candidate list.
+set _local_state [file join [pwd] [file tail $::STATE_FILE]]
+if {[file exists $_local_state]} { set ::STATE_FILE $_local_state }
+unset _local_state
 set ::cursor_cache      {}
 set ::favorites_list    {}
 set ::recent_list       {}
@@ -46,75 +55,80 @@ proc state-parse-array {raw key} {
     return $result
 }
 
-proc state-load {} {
-    set ::cursor_cache   {}
-    set ::favorites_list {}
-    set ::recent_list    {}
-    set ::daily_data     {}
-    if {![file exists $::STATE_FILE]} { set ::state_cache_valid 1; return }
-    set fh [open $::STATE_FILE r]; chan configure $fh -encoding utf-8
-    set raw [read $fh]; close $fh
-    set ci [string first "\"cursors\"" $raw]
-    if {$ci >= 0} {
-        set ob [string first "\{" $raw $ci]
-        set cb [string first "\}" $raw [expr {$ob + 1}]]
-        if {$ob >= 0 && $cb >= 0} {
-            set sub [string range $raw [expr {$ob + 1}] [expr {$cb - 1}]]
-            set re {"((?:[^"\\]|\\.)*)"\s*:\s*\[(\d+)\s*,\s*(\d+)\]}
-            set start 0
-            while {[regexp -start $start $re $sub -> key cy cx]} {
-                set idx [string first "\"$key\"" $sub $start]
-                set start [expr {$idx + [string length $key] + 2}]
-                set key [string map [list {\\} "\\" {\"} "\""] $key]
-                dict set ::cursor_cache $key [list [expr {int($cy)}] [expr {int($cx)}]]
+# state-file-parse / state-file-write operate on an arbitrary path and return/take
+# a plain dict {cursors {...} favorites {...} recent {...} daily {...}} - no global
+# state touched. state-load/state-save (below) are thin wrappers around ::STATE_FILE;
+# the reconciliation tool (src/gui-reconcile.tcl) calls these directly to load/merge
+# two state files side by side without disturbing the live app's caches.
+proc state-file-parse {path} {
+    set cursors {}
+    set favorites {}
+    set recent {}
+    set daily {}
+    if {[file exists $path]} {
+        set fh [open $path r]; chan configure $fh -encoding utf-8
+        set raw [read $fh]; close $fh
+        set ci [string first "\"cursors\"" $raw]
+        if {$ci >= 0} {
+            set ob [string first "\{" $raw $ci]
+            set cb [string first "\}" $raw [expr {$ob + 1}]]
+            if {$ob >= 0 && $cb >= 0} {
+                set sub [string range $raw [expr {$ob + 1}] [expr {$cb - 1}]]
+                set re {"((?:[^"\\]|\\.)*)"\s*:\s*\[(\d+)\s*,\s*(\d+)\]}
+                set start 0
+                while {[regexp -start $start $re $sub -> key cy cx]} {
+                    set idx [string first "\"$key\"" $sub $start]
+                    set start [expr {$idx + [string length $key] + 2}]
+                    set key [string map [list {\\} "\\" {\"} "\""] $key]
+                    dict set cursors $key [list [expr {int($cy)}] [expr {int($cx)}]]
+                }
+            }
+        }
+        foreach p [state-parse-array $raw "favorites"] {
+            lappend favorites [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
+        }
+        foreach p [state-parse-array $raw "recent"] {
+            lappend recent [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
+        }
+        set new_cursors {}
+        dict for {k v} $cursors { dict set new_cursors [file normalize $k] $v }
+        set cursors $new_cursors
+        foreach item [state-parse-array $raw "daily"] {
+            set item [string map [list {\\} "\\" {\"} "\"" {\t} "\t"] $item]
+            set parts [split $item "\t"]
+            if {[llength $parts] >= 3} {
+                set fp [file normalize [lindex $parts 0]]
+                if {![dict exists $daily $fp]} { dict set daily $fp {} }
+                for {set i 1} {$i + 1 < [llength $parts]} {incr i 2} {
+                    set date [lindex $parts $i]
+                    set cnt  [lindex $parts [expr {$i + 1}]]
+                    dict set daily $fp $date [expr {int($cnt)}]
+                }
             }
         }
     }
-    foreach p [state-parse-array $raw "favorites"] {
-        lappend ::favorites_list [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
-    }
-    foreach p [state-parse-array $raw "recent"] {
-        lappend ::recent_list [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
-    }
-    set new_cache {}
-    dict for {k v} $::cursor_cache { dict set new_cache [file normalize $k] $v }
-    set ::cursor_cache $new_cache
-    foreach item [state-parse-array $raw "daily"] {
-        set item [string map [list {\\} "\\" {\"} "\"" {\t} "\t"] $item]
-        set parts [split $item "\t"]
-        if {[llength $parts] >= 3} {
-            set fp [file normalize [lindex $parts 0]]
-            if {![dict exists $::daily_data $fp]} { dict set ::daily_data $fp {} }
-            for {set i 1} {$i + 1 < [llength $parts]} {incr i 2} {
-                set date [lindex $parts $i]
-                set cnt  [lindex $parts [expr {$i + 1}]]
-                dict set ::daily_data $fp $date [expr {int($cnt)}]
-            }
-        }
-    }
-    set ::state_cache_valid 1
-    daily-cleanup
+    return [dict create cursors $cursors favorites $favorites recent $recent daily $daily]
 }
 
-proc state-save {} {
+proc state-file-write {path data} {
     set cp {}
-    dict for {k v} $::cursor_cache {
+    dict for {k v} [dict get $data cursors] {
         set ke [string map {\\ \\\\ \" \\\"} $k]
         lappend cp "\"$ke\":\[[lindex $v 0],[lindex $v 1]\]"
     }
     set fp {}
-    foreach p $::favorites_list { lappend fp "\"[string map {\\ \\\\ \" \\\"} $p]\"" }
+    foreach p [dict get $data favorites] { lappend fp "\"[string map {\\ \\\\ \" \\\"} $p]\"" }
     set rp {}
-    foreach p $::recent_list    { lappend rp "\"[string map {\\ \\\\ \" \\\"} $p]\"" }
+    foreach p [dict get $data recent]    { lappend rp "\"[string map {\\ \\\\ \" \\\"} $p]\"" }
     set dp {}
-    dict for {fpath fdata} $::daily_data {
+    dict for {fpath fdata} [dict get $data daily] {
         set entry [string map {\\ \\\\ \" \\\"} $fpath]
         dict for {date cnt} $fdata {
             append entry "\\t${date}\\t${cnt}"
         }
         lappend dp "\"${entry}\""
     }
-    set fh [open $::STATE_FILE w]; chan configure $fh -encoding utf-8
+    set fh [open $path w]; chan configure $fh -encoding utf-8
     puts $fh "\{"
     if {[llength $cp]} {
         puts $fh "\"cursors\":\{\n[join $cp ",\n"]\n\},"
@@ -138,6 +152,24 @@ proc state-save {} {
     }
     puts $fh "\}"
     close $fh
+}
+
+proc state-load {} {
+    set data [state-file-parse $::STATE_FILE]
+    set ::cursor_cache   [dict get $data cursors]
+    set ::favorites_list [dict get $data favorites]
+    set ::recent_list    [dict get $data recent]
+    set ::daily_data     [dict get $data daily]
+    set ::state_cache_valid 1
+    daily-cleanup
+}
+
+proc state-save {} {
+    state-file-write $::STATE_FILE [dict create \
+        cursors   $::cursor_cache \
+        favorites $::favorites_list \
+        recent    $::recent_list \
+        daily     $::daily_data]
 }
 
 proc cursor-get {filepath} {

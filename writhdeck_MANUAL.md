@@ -82,6 +82,26 @@ When both `--gui` and `--tui`/`--no-gui` are given, TUI takes precedence.
 
 All keyboard shortcuts are configurable via the `[keys]` section.
 
+### Portable config and state (launch directory override)
+
+Both the INI file and the state file can travel with a project folder instead of living at the fixed `~/Documents/writhdeck/` location. The check happens against the directory WrithDeck was **launched from** ([pwd] — not the folder the script itself resides in), and it is a full replacement, not a merge: if a recognized file is found there, it entirely takes over from the default one.
+
+**Config (`writhdeck.ini`)** — checked in this order, first match wins:
+
+1. `writhdec.ini`
+2. `writhd.ini`
+3. `wrid.ini`
+4. `writhdeck.ini`
+
+The short names only matter on filesystems limited to 8.3 filenames (e.g. a FAT-formatted boot floppy) or setups where the default `~/Documents/writhdeck/` isn't reachable/relevant. If none of them exist in the launch directory, behavior is unchanged (falls back to `~/Documents/writhdeck/writhdeck.ini`, or `WRITHDEC.INI` next to the script on DOS).
+
+**State (`.writhdeck.json`)** — cursor positions, favorites, recents, and daily writing stats. Checked name is whatever the default would be on the current platform:
+
+- `.writhdeck.json` on regular builds
+- `WDECK.JSN` on the FreeDOS/DJGPP build (8.3 limit)
+
+Since cursor positions and daily stats are keyed by absolute file path, using a local `.writhdeck.json` on two different machines (or with/without the override active) forks the history for the same document — the two files won't know about each other's changes. Two forked `.writhdeck.json` files can be merged back together with `wish writhdeck.tcl --reconcile fileA fileB` (or the standalone tool built via `make reconcile-tool` → `writhdeck-reconcile.tcl`): it lists every difference (cursors, stats, favorites, recents) side by side and lets you pick, per entry, which side wins before writing back only the file(s) that actually changed. Favorites are always reconciled; cursors, stats, and recents each have their own checkbox to show/hide (and include/exclude from the merge), with stats on by default and cursors/recents off.
+
 ### `[editor]`
 
 | Key                       | Default       | Description                                                             |
@@ -387,7 +407,7 @@ Activated via `--no-gui` / `--tui` / `--ng`, or when no windowing system is avai
 | Ctrl+Z                                  | Undo (100-state stack)                                       |
 | Ctrl+Y                                  | Redo                                                         |
 | Ctrl+T                                  | Typewriter / focus mode (toggle)                             |
-| Ctrl+O                                  | Save and return to browser (in WS2: opens browser to pick a new file for WS2) |
+| Ctrl+O                                  | Open file (floating picker: navigate folders, Enter to open, Esc to cancel)  |
 | Ctrl+G                                  | Go to line                                                   |
 | Ctrl+H                                  | Help                                                         |
 | Ctrl+L                                  | Show/hide line numbers                                       |
@@ -413,7 +433,7 @@ Activated via `--no-gui` / `--tui` / `--ng`, or when no windowing system is avai
 - **F4** cycles focus between panes; both panes are fully independent (cursor, scroll, editing)
 - **F10 in split view** (same-file): loads WS2 into the right pane; F10 again cycles focus
 - The status bar shows `[1]` or `[2]` once both workspaces are active; the right pane shows a reverse-video header with the workspace number and filename
-- **Ctrl+O in WS2**: saves the current WS2 file, opens the browser to select a new file; the chosen file loads into WS2 (WS1 is unaffected)
+- **Ctrl+O**: saves the current file (if any) and opens a floating file picker over the editor (navigate with arrows/Enter/Backspace, Esc cancels and returns to the file you were editing); works the same in WS1 or WS2 - in WS2 the picked file loads into WS2 only, WS1 is unaffected
 - On quit (`q` in browser), both workspaces are prompted for unsaved changes
 - Note: the right pane shares the undo history with the left pane and has no independent syntax highlighting
 
@@ -433,6 +453,7 @@ Activated via `--no-gui` / `--tui` / `--ng`, or when no windowing system is avai
 | z              | Reload — relaunch WrithDeck (returns to browser)                      |
 | /              | Filter files as you type (Esc clears, Enter keeps the filter)         |
 | h / Ctrl+H     | Help                                                                  |
+| Ctrl+O         | Open file (same floating picker as in the editor - see Ctrl+O above) |
 | q / Ctrl+Q     | Quit                                                                  |
 
 ---
@@ -578,6 +599,26 @@ Si `--gui` et `--no-gui` sont tous les deux présents, `--no-gui` a la priorité
 `~/Documents/writhdeck/writhdeck.ini` — sections : `[editor]`, `[behaviour]`, `[keys]`, `[profiles]`, `[schemes]`
 
 Tous les raccourcis clavier sont configurables via la section `[keys]`.
+
+### Config et état portables (surcharge par dossier de lancement)
+
+Le fichier INI comme le fichier d'état peuvent voyager avec un dossier de projet au lieu de résider à l'emplacement fixe `~/Documents/writhdeck/`. La vérification se fait sur le dossier depuis lequel WrithDeck a été **lancé** ([pwd] — pas celui où réside le script lui-même), et c'est un remplacement total, pas une fusion : si un nom reconnu est trouvé là, il prend entièrement le pas sur le fichier par défaut.
+
+**Config (`writhdeck.ini`)** — vérifié dans cet ordre, premier trouvé gagne :
+
+1. `writhdec.ini`
+2. `writhd.ini`
+3. `wrid.ini`
+4. `writhdeck.ini`
+
+Les noms courts n'ont d'intérêt que sur des systèmes de fichiers limités aux noms 8.3 (ex. une disquette de boot formatée FAT) ou des configurations où `~/Documents/writhdeck/` n'est pas accessible/pertinent. Si aucun n'existe dans le dossier de lancement, le comportement est inchangé (retombe sur `~/Documents/writhdeck/writhdeck.ini`, ou `WRITHDEC.INI` à côté du script sur DOS).
+
+**État (`.writhdeck.json`)** — positions de curseur, favoris, récents, statistiques d'écriture quotidiennes. Le nom vérifié est celui utilisé par défaut sur la plateforme courante :
+
+- `.writhdeck.json` sur les builds habituels
+- `WDECK.JSN` sur le build FreeDOS/DJGPP (limite 8.3)
+
+Les positions de curseur et les statistiques quotidiennes étant indexées par chemin absolu, utiliser un `.writhdeck.json` local sur deux machines différentes (ou avec/sans la surcharge active) fait diverger l'historique d'un même document — les deux fichiers ignorent les changements de l'autre. Deux fichiers `.writhdeck.json` divergents peuvent être réconciliés avec `wish writhdeck.tcl --reconcile fichierA fichierB` (ou l'outil autonome généré par `make reconcile-tool` → `writhdeck-reconcile.tcl`) : il liste toutes les différences (curseurs, stats, favoris, récents) côte à côte et laisse choisir, entrée par entrée, quel côté l'emporte avant de réécrire seulement le(s) fichier(s) réellement modifié(s).
 
 ### `[editor]`
 
@@ -886,7 +927,7 @@ Activé via `--no-gui` / `--tui` / `--ng`, ou si aucun système de fenêtrage n'
 | Ctrl+Z                                  | Annuler (pile de 100 états)                                         |
 | Ctrl+Y                                  | Rétablir                                                            |
 | Ctrl+T                                  | Mode machine à écrire / focus (bascule)                             |
-| Ctrl+O                                  | Enregistrer et retourner au navigateur (en ES2 : ouvre le navigateur pour choisir un nouveau fichier pour ES2) |
+| Ctrl+O                                  | Ouvrir un fichier (fenêtre flottante : naviguer dans les dossiers, Entrée pour ouvrir, Échap pour annuler) |
 | Ctrl+G                                  | Aller à la ligne                                                    |
 | Ctrl+H                                  | Aide                                                                |
 | Ctrl+L                                  | Afficher/masquer les numéros de ligne                               |
@@ -912,7 +953,7 @@ Activé via `--no-gui` / `--tui` / `--ng`, ou si aucun système de fenêtrage n'
 - **F4** cycle le focus entre les volets ; les deux volets sont entièrement indépendants (curseur, défilement, édition)
 - **F10 en vue fractionnée** (même-fichier) : charge ES2 dans le volet droit ; F10 à nouveau cycle le focus
 - La barre de statut affiche `[1]` ou `[2]` dès que les deux espaces sont actifs ; le volet droit affiche un en-tête en vidéo inverse avec le numéro d'espace et le nom de fichier
-- **Ctrl+O dans ES2** : enregistre le fichier ES2 courant, ouvre le navigateur pour en choisir un nouveau ; le fichier choisi se charge dans ES2 (ES1 n'est pas affecté)
+- **Ctrl+O** : enregistre le fichier courant (le cas échéant) et ouvre une fenêtre flottante de sélection de fichier par-dessus l'éditeur (flèches/Entrée/Retour arrière pour naviguer, Échap annule et revient au fichier en cours) ; fonctionne pareil en ES1 ou ES2 - en ES2 le fichier choisi se charge dans ES2 uniquement, ES1 n'est pas affecté
 - À la fermeture (`q` dans le navigateur), les deux espaces sont vérifiés pour des modifications non sauvegardées
 - Remarque : le volet droit partage l'historique d'annulation du volet gauche et n'a pas de coloration syntaxique indépendante
 
@@ -933,6 +974,7 @@ Activé via `--no-gui` / `--tui` / `--ng`, ou si aucun système de fenêtrage n'
 | z              | Recharger — relancer WrithDeck (retour au browser)                         |
 | /              | Filtrer les fichiers en tapant (Echap efface, Entrée conserve le filtre)   |
 | h / Ctrl+H     | Aide                                                                       |
+| Ctrl+O         | Ouvrir un fichier (même fenêtre flottante que dans l'éditeur - voir Ctrl+O plus haut) |
 | q / Ctrl+Q     | Quitter                                                                    |
 
 ---

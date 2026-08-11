@@ -18,6 +18,8 @@
 #   make mini MINI_SUBDIRS_NAV=yes                    # writhdeck-mini.tcl: include subfolder navigation (off by default)
 #   make dos                                          # writhdeck-dos.tcl: JimTcl build with FreeDOS/NANSI.SYS display shim (see ../writhdeck-dos/NOTES.md)
 #   make selfx                                         # writhdeck-selfx.tcl: self-extracting zlib build (~110 KB vs ~470 KB), Tcl/Tk 8.6+
+#   make reconcile-tool                               # writhdeck-reconcile.tcl: standalone tool to merge two .writhdeck.json files
+#   make GUI_RECONCILE=no                             # GUI: omit the --reconcile state-file-merge dialog from writhdeck.tcl
 #
 # Typical builds:
 #   make                                              # Standard: full GUI, minimal CLI
@@ -56,6 +58,15 @@ GUI_TOC_PANEL_SRC      := $(if $(filter yes,$(GUI_TOC_PANEL)),src/gui-toc-panel.
 MINI_GUI_SPLIT_SRC     := $(if $(filter yes,$(MINI_GUI_SPLIT)),src/gui-split.tcl,)
 MINI_GUI_TOC_PANEL_SRC := $(if $(filter yes,$(MINI_GUI_TOC_PANEL)),src/gui-toc-panel.tcl,)
 
+# Reconcile tool (merge two .writhdeck.json state files, --reconcile fileA
+# fileB): same optional-module pattern, off by default for the mini build
+# (maintenance tool, not part of its historical feature set). Also buildable
+# standalone via `make reconcile-tool` - see CLAUDE.build.md.
+GUI_RECONCILE      ?= yes
+MINI_GUI_RECONCILE ?= no
+GUI_RECONCILE_SRC      := $(if $(filter yes,$(GUI_RECONCILE)),src/gui-reconcile.tcl,)
+MINI_GUI_RECONCILE_SRC := $(if $(filter yes,$(MINI_GUI_RECONCILE)),src/gui-reconcile.tcl,)
+
 # Analysis tools (structure outline, word occurrences, repetitions): one
 # all-or-nothing module, src/analysis.tcl. On by default for writhdeck.tcl
 # and writhdeck-cli.tcl; off by default for writhdeck-mini.tcl and
@@ -77,7 +88,7 @@ SUBDIRS_SRC      := $(if $(filter yes,$(SUBDIRS_NAV)),src/subdirs.tcl,)
 MINI_SUBDIRS_SRC := $(if $(filter yes,$(MINI_SUBDIRS_NAV)),src/subdirs.tcl,)
 JIM_SUBDIRS_SRC  := $(if $(filter yes,$(JIM_SUBDIRS_NAV)),src/subdirs.tcl,)
 
-GUI_SRCS  := src/state.tcl src/config.tcl $(GUI_SCHEME_FILES) src/common.tcl $(ANALYSIS_SRC) $(SUBDIRS_SRC) $(GUI_TOC_PANEL_SRC) $(GUI_SPLIT_SRC) $(GUI_CONFIG_SRC) src/gui.tcl src/tui.tcl src/main.tcl
+GUI_SRCS  := src/state.tcl src/config.tcl $(GUI_SCHEME_FILES) src/common.tcl $(ANALYSIS_SRC) $(SUBDIRS_SRC) $(GUI_TOC_PANEL_SRC) $(GUI_SPLIT_SRC) $(GUI_CONFIG_SRC) $(GUI_RECONCILE_SRC) src/gui.tcl src/tui.tcl src/main.tcl
 MINI_SCHEME_FILES := $(patsubst %,src/schemes/%.tcl,$(AVAILABLE_SCHEMES))
 CLI_SRCS  := src/state.tcl src/config.tcl $(CLI_SCHEME_FILES) src/common.tcl $(ANALYSIS_SRC) $(SUBDIRS_SRC) src/tui.tcl src/main-cli.tcl
 JIM_SRCS  := src/compat-jim.tcl src/state.tcl src/config.tcl $(CLI_SCHEME_FILES) src/common.tcl $(JIM_ANALYSIS_SRC) $(JIM_SUBDIRS_SRC) src/tui.tcl src/main-cli.tcl
@@ -93,7 +104,7 @@ COMPACT_SCRIPT := tools/tcl-compact.tcl
 STRIP_DOS  := sed '/>>> DOS-ONLY/,/<<< DOS-ONLY/d'
 DOS_FILTER  = $(STRIP_DOS)
 
-.PHONY: all mini clean compact compact-cli jimtcl dos sfx selfx diagrams .FORCE
+.PHONY: all mini clean compact compact-cli jimtcl dos sfx selfx reconcile-tool diagrams .FORCE
 
 # "diagrams" is defined before "all"; keep plain "make" building the app.
 .DEFAULT_GOAL := all
@@ -124,6 +135,7 @@ writhdeck.tcl: src/boot.tcl $(GUI_SRCS) $(GUI_I18N_FILES) Makefile
 	@for f in $(GUI_TOC_PANEL_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "gui-toc-panel.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
 	@for f in $(GUI_SPLIT_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "gui-split.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
 	@for f in $(GUI_CONFIG_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "gui-config.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
+	@for f in $(GUI_RECONCILE_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "gui-reconcile.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
 	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "gui.tcl" "$(SEP)" >> $@
 	@cat src/gui.tcl >> $@
 	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "tui.tcl" "$(SEP)" >> $@
@@ -159,6 +171,40 @@ sfx: writhdeck-jim.tcl
 	python3 tools/make-sfx.py $(JIMSH) writhdeck-jim.tcl writhdeck-sfx
 
 jimtcl: writhdeck-jim.tcl
+
+# Standalone reconcile-only tool (merge two .writhdeck.json files, see
+# CLAUDE.config.md). Own boot-reconcile.tcl/main-reconcile.tcl pair (same
+# pattern as boot-cli.tcl/main-cli.tcl): always GUI, no TUI, no browser/editor
+# - just state.tcl + config.tcl (for `t`/theme) + gui-reconcile.tcl. English +
+# French only by default; override with RECONCILE_LANGUAGES.
+RECONCILE_LANGUAGES  ?= en fr
+RECONCILE_LANGS      := en $(filter-out en,$(RECONCILE_LANGUAGES))
+RECONCILE_I18N_FILES := $(patsubst %,src/i18n/%.tcl,$(RECONCILE_LANGS))
+RECONCILE_SCHEME_FILES := src/schemes/default.tcl
+
+reconcile-tool: writhdeck-reconcile.tcl
+
+writhdeck-reconcile.tcl: src/boot-reconcile.tcl src/state.tcl src/config.tcl \
+                    $(RECONCILE_SCHEME_FILES) $(RECONCILE_I18N_FILES) src/common.tcl \
+                    src/gui-reconcile.tcl src/main-reconcile.tcl Makefile
+	@rm -f $@
+	@cat src/boot-reconcile.tcl > $@
+	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "state.tcl" "$(SEP)" >> $@
+	@$(DOS_FILTER) src/state.tcl >> $@
+	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "config.tcl" "$(SEP)" >> $@
+	@cat src/config.tcl >> $@
+	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "schemes (default)" "$(SEP)" >> $@
+	@cat $(RECONCILE_SCHEME_FILES) >> $@
+	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "i18n ($(RECONCILE_LANGS))" "$(SEP)" >> $@
+	@for f in $(RECONCILE_I18N_FILES); do cat $$f >> $@; done
+	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "common.tcl" "$(SEP)" >> $@
+	@cat src/common.tcl >> $@
+	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "gui-reconcile.tcl" "$(SEP)" >> $@
+	@cat src/gui-reconcile.tcl >> $@
+	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "main-reconcile.tcl" "$(SEP)" >> $@
+	@cat src/main-reconcile.tcl >> $@
+	@chmod +x $@
+	@echo "Built $@ (reconcile-only, languages: $(RECONCILE_LANGS))"
 
 writhdeck-jim.tcl: src/boot-jim.tcl $(JIM_SRCS) $(CLI_I18N_FILES) Makefile
 	@rm -f $@
@@ -238,7 +284,7 @@ mini: writhdeck-mini.tcl
 
 writhdeck-mini.tcl: src/boot.tcl src/state.tcl src/config.tcl $(MINI_SCHEME_FILES) \
                     src/i18n/en.tcl src/common.tcl $(MINI_ANALYSIS_SRC) $(MINI_SUBDIRS_SRC) \
-                    $(MINI_GUI_TOC_PANEL_SRC) $(MINI_GUI_SPLIT_SRC) src/gui.tcl src/tui.tcl src/main.tcl \
+                    $(MINI_GUI_TOC_PANEL_SRC) $(MINI_GUI_SPLIT_SRC) $(MINI_GUI_RECONCILE_SRC) src/gui.tcl src/tui.tcl src/main.tcl \
                     $(COMPACT_SCRIPT) Makefile
 	@rm -f writhdeck-mini.tcl writhdeck-mini-raw.tcl
 	@cat src/boot.tcl > writhdeck-mini-raw.tcl
@@ -250,6 +296,7 @@ writhdeck-mini.tcl: src/boot.tcl src/state.tcl src/config.tcl $(MINI_SCHEME_FILE
 	@for f in $(MINI_SUBDIRS_SRC); do cat $$f >> writhdeck-mini-raw.tcl; done
 	@for f in $(MINI_GUI_TOC_PANEL_SRC); do cat $$f >> writhdeck-mini-raw.tcl; done
 	@for f in $(MINI_GUI_SPLIT_SRC); do cat $$f >> writhdeck-mini-raw.tcl; done
+	@for f in $(MINI_GUI_RECONCILE_SRC); do cat $$f >> writhdeck-mini-raw.tcl; done
 	@cat src/gui.tcl >> writhdeck-mini-raw.tcl
 	@$(DOS_FILTER) src/tui.tcl >> writhdeck-mini-raw.tcl
 	@cat src/main.tcl >> writhdeck-mini-raw.tcl
@@ -259,7 +306,7 @@ writhdeck-mini.tcl: src/boot.tcl src/state.tcl src/config.tcl $(MINI_SCHEME_FILE
 	@echo "Built writhdeck-mini.tcl (GUI+TUI compact, en only, no config dialog$(if $(MINI_ANALYSIS_SRC), + analysis tools,)$(if $(MINI_SUBDIRS_SRC), + subdir nav,))"
 
 clean:
-	rm -f writhdeck.tcl writhdeck-cli.tcl writhdeck-compact.tcl writhdeck-cli-compact.tcl writhdeck-jim.tcl writhdeck-dos.tcl writhdeck-sfx writhdeck-mini.tcl writhdeck-mini-raw.tcl writhdeck-selfx.tcl writhdeck-selfx-raw.tcl
+	rm -f writhdeck.tcl writhdeck-cli.tcl writhdeck-compact.tcl writhdeck-cli-compact.tcl writhdeck-jim.tcl writhdeck-dos.tcl writhdeck-sfx writhdeck-mini.tcl writhdeck-mini-raw.tcl writhdeck-selfx.tcl writhdeck-selfx-raw.tcl writhdeck-reconcile.tcl
 	@echo "Cleaned build artifacts"
 
 .PHONY: test-gui test-cli test test-i18n test-syntax test-langs test-runtime test-units lint-doc

@@ -213,6 +213,11 @@ key_open = Control-o
 # ... (tous les raccourcis sont configurables)
 ```
 
+**Config/état portables** — l'INI comme le fichier d'état peuvent voyager avec un dossier de projet au lieu de l'emplacement fixe `~/Documents/writhdeck/` : dépose l'un des noms reconnus dans le dossier depuis lequel tu lances WrithDeck, et il prend le pas entièrement (pas de fusion).
+
+- Config : `writhdec.ini`, `writhd.ini`, `wrid.ini`, ou `writhdeck.ini` (premier trouvé gagne ; les noms courts sont pour les systèmes de fichiers limités à 8.3 caractères)
+- État (curseurs, favoris, récents, statistiques quotidiennes) : `.writhdeck.json` (ou `WDECK.JSN` sur le build DOS)
+
 Documentation complète : voir l'aide intégrée (Ctrl+H) ou [writhdeck_MANUAL.md](writhdeck_MANUAL.md).
 
 ## Performance
