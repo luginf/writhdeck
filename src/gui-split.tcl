@@ -126,9 +126,7 @@ if {!$::no_gui} {
         if {$::split_ln_was_on && [winfo exists .ed.ln]} {
             pack .ed.ln -side left  -fill y
         }
-        pack .ed.t -fill both -expand 1 \
-            -padx [expr {$::cfg_margin_width - $::cfg_margin_width/3}] \
-            -pady [expr {$::cfg_margin_height - $::cfg_margin_height/3}]
+        ed-apply-main-width .ed.t
         .ed.t see insert
         set ::split_mode 0
         focus .ed.t

@@ -30,6 +30,18 @@ proc profile-config-update-profile {w} {
     }
     $w.tab_profile.fmarginh.spin set $cur_mh
 
+    set cur_lwe $::cfg_limit_width_enabled
+    if {[dict exists $::cfg_profiles $profile limit_width_enabled]} {
+        set cur_lwe [string is true [dict get $::cfg_profiles $profile limit_width_enabled]]
+    }
+    set ::profile_config_limit_width $cur_lwe
+
+    set cur_lw $::cfg_limit_width
+    if {[dict exists $::cfg_profiles $profile limit_width]} {
+        set cur_lw [dict get $::cfg_profiles $profile limit_width]
+    }
+    $w.tab_profile.flimitw.spin set $cur_lw
+
     set cur_goal $::cfg_word_goal
     if {[dict exists $::cfg_profiles $profile word_goal]} {
         set cur_goal [dict get $::cfg_profiles $profile word_goal]
@@ -233,6 +245,21 @@ proc profile-config-dialog {} {
     spinbox $w.tab_profile.fmarginh.spin -from 0 -to 200 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
     pack $w.tab_profile.fmarginh.lbl -side left
     pack $w.tab_profile.fmarginh.spin -side left -padx {8 0}
+
+    # Limit text width row (alternative to margins: fixed character column,
+    # centered, instead of a fixed-size margin - see ed-apply-main-width in
+    # src/gui.tcl). The checkbox and spinbox live in the same row since the
+    # spinbox is meaningless without the checkbox enabled.
+    frame $w.tab_profile.flimitw -bg $::bg
+    pack $w.tab_profile.flimitw -fill x -padx 12 -pady 4
+    label $w.tab_profile.flimitw.lbl -text [t profile_config_limit_width] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
+    checkbutton $w.tab_profile.flimitw.check -variable profile_config_limit_width -font $::font_sm -bg $::bg -fg $::fg \
+        -selectcolor $::bg_sel -activebackground $::bg -activeforeground $::fg \
+        -borderwidth 1 -relief raised -highlightthickness 1 -highlightbackground $::fg_bar
+    spinbox $w.tab_profile.flimitw.spin -from 20 -to 300 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
+    pack $w.tab_profile.flimitw.lbl -side left
+    pack $w.tab_profile.flimitw.check -side left -padx {8 8}
+    pack $w.tab_profile.flimitw.spin -side left
 
     # Word goal row
     frame $w.tab_profile.fwordgoal -bg $::bg
@@ -764,6 +791,8 @@ proc profile-config-dialog {} {
             set size [.profile_config.tab_fonts.fsize.spin get]
             set mw [.profile_config.tab_profile.fmarginw.spin get]
             set mh [.profile_config.tab_profile.fmarginh.spin get]
+            set limit_width_en  $::profile_config_limit_width
+            set limit_width_val [.profile_config.tab_profile.flimitw.spin get]
             set goal [.profile_config.tab_profile.fwordgoal.spin get]
             set dark $::profile_config_dark_mode
             set line_spacing [.profile_config.tab_profile.flinespace.spin get]
@@ -809,17 +838,39 @@ proc profile-config-dialog {} {
             set strike_m  [.profile_config.tab_display.markup_sec.fsm.entry get]
             set md_heads  $::profile_config_markdown_support
 
-            if {$font eq "" || $size eq "" || $mw eq "" || $mh eq ""} return
+            if {$font eq "" || $size eq "" || $mw eq "" || $mh eq "" || $limit_width_val eq ""} return
 
             dict set ::cfg_profiles $profile font_family $font
             dict set ::cfg_profiles $profile font_size $size
             dict set ::cfg_profiles $profile margin_width $mw
             dict set ::cfg_profiles $profile margin_height $mh
+            dict set ::cfg_profiles $profile limit_width_enabled $limit_width_en
+            dict set ::cfg_profiles $profile limit_width $limit_width_val
+            # TUI has no concept of profiles (never calls profile-apply), so it
+            # relies entirely on the top-level limit_width_enabled/limit_width
+            # keys ini-save writes below, from the live ::cfg_limit_width_*
+            # globals - which profile-apply would otherwise only update
+            # *after* ini-save runs (a few lines down), and only when
+            # is_current_profile. Set them here instead, directly, whenever
+            # this is the profile about to become the default/active one, so
+            # the freshly-typed value (not last session's) is what TUI picks
+            # up on its next launch.
+            if {$profile eq $def_prof} {
+                set ::cfg_limit_width_enabled $limit_width_en
+                set ::cfg_limit_width         $limit_width_val
+            }
             dict set ::cfg_profiles $profile word_goal $goal
             dict set ::cfg_profiles $profile dark_mode $dark
             dict set ::cfg_profiles $profile line_spacing $line_spacing
             dict set ::cfg_profiles $profile bar_height $bar_height
             dict set ::cfg_profiles $profile line_numbers $line_numbers
+            # Same staleness gap as limit_width above, same fix: line_numbers
+            # is also read directly by the TUI (no profile concept there), so
+            # the global needs to be current *before* ini-save writes the
+            # top-level line_numbers key a few lines down - profile-apply
+            # alone (later in this handler) would leave that key one Apply
+            # click behind whenever it changes.
+            if {$profile eq $def_prof} { set ::cfg_line_numbers $line_numbers }
             dict set ::cfg_profiles $profile block_cursor_gui $block_cursor
             dict set ::cfg_profiles $profile blink_cursor $blink_cursor
 
@@ -885,16 +936,22 @@ proc profile-config-dialog {} {
                 set f [list $::cfg_font_family $::cfg_font_size]
                 set ::font $f
                 catch {.br.mid.lst configure -font $f}
-                if {[info exists ::editor_open]} {
+                if {[winfo exists .ed.t]} {
                     catch {.ed.t configure -font $f}
                     foreach side {l r} {
                         catch {.ed.pw.${side}.t configure -font $f}
                     }
                     .ed.t tag configure heading -font [list $::cfg_font_family $::cfg_font_size bold]
                     apply-line-spacing
+                    # Not gated on font/margin having actually changed - cheap,
+                    # and re-packing .ed.t with its own current settings is a
+                    # no-op if nothing did. Guarded on !split_mode: .ed.t is
+                    # unpacked (replaced by .ed.pw) during split view, and
+                    # re-packing it here would make it reappear on top.
+                    if {!$::split_mode} { ed-apply-main-width .ed.t }
                 }
             }
-            if {[info exists ::editor_open]} {
+            if {[winfo exists .ed.t]} {
                 # Reschedule so a changed autosave_interval takes effect right
                 # away instead of waiting out whatever was left of the old one.
                 autosave-stop

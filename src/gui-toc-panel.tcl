@@ -9,6 +9,10 @@ if {!$::no_gui} {
 
     proc toc-panel-update-margin {on} {
         if {$::split_mode} return
+        # In limit-width mode .ed.t has no padx-based margin to shrink at all
+        # (fixed character column, packed without -fill x) - it re-centers on
+        # its own in whatever horizontal space the panel leaves, for free.
+        if {[ed-limit-width-cols] ne ""} return
         set mw [expr {$::cfg_margin_width * ($::typewriter_mode && $::cfg_hemingway_mode ? 2 : 1)}]
         set padx_out [expr {$mw - $mw / 3}]
         if {$on} {

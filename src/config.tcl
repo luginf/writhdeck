@@ -91,6 +91,8 @@ set ::cfg_profile  "default"
 set ::cfg_profiles {}
 set ::cfg_margin_width        60
 set ::cfg_margin_height       40
+set ::cfg_limit_width_enabled 0
+set ::cfg_limit_width         82
 set ::cfg_split_shrink_margin 1
 set ::cfg_watch_file          1
 set ::cfg_hemingway_mode      0
@@ -326,6 +328,7 @@ proc profile-apply {name} {
     foreach {key var} {
         margin_width     ::cfg_margin_width
         margin_height    ::cfg_margin_height
+        limit_width      ::cfg_limit_width
         font_size        ::cfg_font_size
         font_family      ::cfg_font_family
         bar_font_family  ::cfg_bar_font_family
@@ -342,9 +345,10 @@ proc profile-apply {name} {
         if {[dict exists $d $key]} { set $var [dict get $d $key] }
     }
     foreach {key var} {
-        dark_mode        ::cfg_dark_mode
-        block_cursor_gui ::cfg_block_cursor_gui
-        blink_cursor     ::cfg_blink_cursor
+        dark_mode          ::cfg_dark_mode
+        block_cursor_gui   ::cfg_block_cursor_gui
+        blink_cursor       ::cfg_blink_cursor
+        limit_width_enabled ::cfg_limit_width_enabled
     } {
         if {[dict exists $d $key]} { set $var [string is true [dict get $d $key]] }
     }
@@ -443,6 +447,8 @@ proc ini-load {} {
                 profile          { set ::cfg_profile         $v }
                 margin_width          { set ::cfg_margin_width        $v }
                 margin_height         { set ::cfg_margin_height       $v }
+                limit_width_enabled   { set ::cfg_limit_width_enabled [string is true $v] }
+                limit_width           { set ::cfg_limit_width         $v }
                 split_shrink_margin   { set ::cfg_split_shrink_margin [string is true $v] }
                 watch_file            { set ::cfg_watch_file          [string is true $v] }
                 hemingway_mode        { set ::cfg_hemingway_mode      [string is true $v] }
@@ -623,6 +629,9 @@ proc ini-save {} {
     puts $fh "% bar: show the editor status bar (no = hide it; the browser bar is unaffected; search field and ESC menu still appear, sized by bar_height)"
     puts $fh "bar                  = [expr {$::cfg_bar_show            ? "yes" : "no"}]"
     puts $fh "line_numbers         = [expr {$::cfg_line_numbers         ? "yes" : "no"}]"
+    puts $fh "% limit_width_enabled/limit_width: fixed character column instead of margins - GUI and TUI"
+    puts $fh "limit_width_enabled  = [expr {$::cfg_limit_width_enabled  ? "yes" : "no"}]"
+    puts $fh "limit_width          = $::cfg_limit_width"
     puts $fh "cursor_restore       = [expr {$::cfg_cursor_restore       ? "yes" : "no"}]"
     puts $fh "toc_pinned           = [expr {$::cfg_toc_pinned           ? "yes" : "no"}]"
     puts $fh "block_cursor_gui     = [expr {$::cfg_block_cursor_gui     ? "yes" : "no"}]"
@@ -733,7 +742,7 @@ proc ini-save {} {
         puts $fh "= $pname ="
         puts $fh "\[$pname\]"
         set d [dict get $::cfg_profiles $pname]
-        foreach key {margin_width margin_height
+        foreach key {margin_width margin_height limit_width_enabled limit_width
                      font_size font_family bar_font_family line_spacing bar_height
                      word_goal dark_mode lang block_cursor_gui blink_cursor line_numbers
                      status_left status_center status_right help_bar} {

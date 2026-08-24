@@ -823,6 +823,45 @@ bind .br.mid.lst <Button-1> {
     break
 }
 
+# --- text column width: fixed margins vs. fixed character count --------------
+# Two mutually exclusive ways to control how wide .ed.t's text area is:
+#   - margin mode (default): cfg_margin_width/height pad the text area, which
+#     otherwise stretches to fill the window.
+#   - limit-width mode (cfg_limit_width_enabled): the text area instead gets a
+#     fixed character count (cfg_limit_width, default 82) via the Text
+#     widget's own -width, packed without -fill x so pack's default center
+#     anchor centers the fixed-width column in whatever horizontal space is
+#     left - empty space grows on both sides instead of a fixed-size margin.
+#     cfg_margin_width still sizes the small internal padx (breathing room
+#     inside the column, doesn't affect the column's own character count -
+#     Tk's Text -width is a content/wrap measurement, padding is added on
+#     top of it); vertical spacing (cfg_margin_height) is untouched either way.
+# Only used for the single (non-split) editor: split panes and the WS2 pane
+# are already sized by the panedwindow sash, not by their own -width (see
+# split-pane-padding in src/gui-split.tcl), so a fixed character count isn't
+# meaningful there - they keep using margin-based padding unconditionally.
+proc ed-limit-width-cols {} {
+    if {!$::cfg_limit_width_enabled} { return "" }
+    set n $::cfg_limit_width
+    if {![string is integer -strict $n] || $n < 10} { set n 82 }
+    return $n
+}
+
+proc ed-apply-main-width {t} {
+    set cols    [ed-limit-width-cols]
+    set _px_in  [expr {$::cfg_margin_width/3}]
+    set _py_in  [expr {$::cfg_margin_height/3}]
+    set _py_out [expr {$::cfg_margin_height - $_py_in}]
+    if {$cols ne ""} {
+        catch { $t configure -width $cols -padx $_px_in -pady $_py_in }
+        catch { pack $t -fill y -expand 1 -padx 0 -pady $_py_out }
+    } else {
+        catch { $t configure -width 0 -padx $_px_in -pady $_py_in }
+        catch { pack $t -fill both -expand 1 \
+            -padx [expr {$::cfg_margin_width - $_px_in}] -pady $_py_out }
+    }
+}
+
 # --- editor frame -------------------------------------------------------------
 frame .ed -bg $bg2
 
@@ -843,8 +882,6 @@ text .ed.t \
     -insertwidth [expr {$::cfg_block_cursor_gui ? 0 : 2}] \
     -insertofftime [expr {$::cfg_block_cursor_gui ? 0 : ($::cfg_blink_cursor ? 300 : 0)}] \
     -borderwidth 0 -highlightthickness 0 \
-    -padx [expr {$::cfg_margin_width/3}] \
-    -pady [expr {$::cfg_margin_height/3}] \
     -undo 1
 
 scrollbar .ed.sb -orient vertical -command {.ed.t yview} \
@@ -933,9 +970,7 @@ if {$::cfg_line_numbers} {
         -cursor arrow
     pack .ed.ln -side left -fill y
 }
-pack .ed.t -fill both -expand 1 \
-    -padx [expr {$::cfg_margin_width - $::cfg_margin_width/3}] \
-    -pady [expr {$::cfg_margin_height - $::cfg_margin_height/3}]
+ed-apply-main-width .ed.t
 after idle cursor-setup
 
 # --- search bar (hidden until Ctrl+F) ----------------------------------------
@@ -1093,6 +1128,9 @@ proc ed-status {} {
         if {$::wc_after_id ne ""} { after cancel $::wc_after_id }
         set ::wc_after_id [after 400 wc-flush]
     }
+    if {$::toc_panel_open && [info procs toc-panel-select-near-cursor] ne ""} {
+        toc-panel-select-near-cursor
+    }
     cursor-update
     if {!$::status_update_pending} {
         set ::status_update_pending 1
@@ -1135,9 +1173,77 @@ if {[status-zone-of clock] ne ""} { clock-tick }
 set ::cursor_blink_id         ""
 set ::cursor_blink_visible    1
 set ::cursor_overlay_after_id ""
+set ::cursor_click_time  0
+set ::cursor_click_pos   ""
+set ::cursor_click_count 0
 
 proc cursor-cell-width {} {
     return [font measure [.ed.t cget -font] "0"]
+}
+
+# Two earlier approaches tried to keep clicks OFF the overlay (forward the
+# event to .ed.t; hide on <Enter>; pre-emptively hide whenever the live
+# pointer position matched the cell) - all three are races against Tk/X event
+# ordering (observed as "sometimes need several clicks", and, for the
+# pointer-position variant, the cursor going invisible whenever the mouse
+# happened to sit still on it with nothing left to redraw it). None of that
+# is needed: the overlay's position is *by definition* wherever `insert`
+# currently is, so a click landing on it can be handled directly, with no
+# coordinate math and no dependency on which window X delivered the event to.
+#
+# `cursor-click-count-update` does its own double/triple-click counting
+# (`::cursor_click_time`/`_pos`/`_count`, mirroring what Tk's Text bindings do
+# internally but independent of Tk's own *per-window* counter, which is what
+# broke when the click landed on a different window than the previous one).
+# It is called from BOTH a real click on .ed.t (`<ButtonRelease-1>` below)
+# and a click on the overlay (`cursor-overlay-click`), so the two contribute
+# to one continuous count: the overlay only ever occupies the exact cell the
+# *previous* click just moved `insert` to, so the realistic sequence for an
+# actual double-click is "click 1 real on .ed.t, click 2 lands on the
+# overlay" - if only overlay clicks incremented the counter, that first real
+# click would never count as click #1 and word-select would need three
+# clicks instead of two (off-by-one, caught by an isolated Xvfb/send test:
+# double-click landed on the overlay selected nothing, triple selected a
+# word instead of a line).
+proc cursor-click-count-update {pos} {
+    set now [clock milliseconds]
+    if {$::cursor_click_pos ne "" && [.ed.t compare $pos == $::cursor_click_pos] \
+            && ($now - $::cursor_click_time) < 500} {
+        incr ::cursor_click_count
+        if {$::cursor_click_count > 3} { set ::cursor_click_count 1 }
+    } else {
+        set ::cursor_click_count 1
+    }
+    set ::cursor_click_time $now
+    set ::cursor_click_pos  $pos
+    return $::cursor_click_count
+}
+
+# Selection is only ever applied here (for a click landing on the overlay) -
+# a real click on .ed.t keeps using Tk's own native single/double/triple-click
+# handling untouched; cursor-click-count-update is just fed from both places
+# so the shared counter reflects the whole sequence either way.
+proc cursor-overlay-click {} {
+    set pos [.ed.t index insert]
+    set count [cursor-click-count-update $pos]
+    focus .ed.t
+    switch -- $count {
+        1 {
+            .ed.t mark set insert $pos
+            .ed.t tag remove sel 1.0 end
+        }
+        2 {
+            .ed.t tag remove sel 1.0 end
+            .ed.t tag add sel "$pos wordstart" "$pos wordend"
+            .ed.t mark set insert "$pos wordstart"
+        }
+        default {
+            .ed.t tag remove sel 1.0 end
+            .ed.t tag add sel "$pos linestart" "$pos lineend +1c"
+            .ed.t mark set insert "$pos linestart"
+        }
+    }
+    ed-status
 }
 
 proc cursor-place {} {
@@ -1173,6 +1279,7 @@ proc cursor-place {} {
     if {![winfo exists .ed.t.cur]} {
         label .ed.t.cur -bd 0 -padx 0 -pady 0 -highlightthickness 0 \
             -takefocus 0 -anchor w
+        bind .ed.t.cur <Button-1> { cursor-overlay-click; break }
     }
     .ed.t.cur configure -font [.ed.t cget -font] -bg $::fg -fg $::bg -text $ch
     place .ed.t.cur -in .ed.t -bordermode ignore \
@@ -1236,7 +1343,22 @@ proc cursor-setup {} {
 }
 
 bind .ed.t <KeyRelease>    { ed-status }
-bind .ed.t <ButtonRelease> { ed-status }
+bind .ed.t <ButtonRelease> {
+    ed-status
+    # Feeds cursor-overlay-click's double/triple-click counter: a real click
+    # lands here (the overlay only ever covers the single cell the cursor is
+    # already at), so it must count towards the same sequence - otherwise the
+    # *next* click, which typically lands on the overlay, would wrongly be
+    # counted as click #1 of a new sequence instead of #2 of this one. Must
+    # be %b == 1 and appended to *this* <ButtonRelease> binding rather than a
+    # separate <ButtonRelease-1> one: Tk fires only the single most specific
+    # matching pattern per tag/event, so a distinct <ButtonRelease-1> binding
+    # would have silently pre-empted this <ButtonRelease> one (which is what
+    # calls ed-status / shows the block cursor) for every button-1 release -
+    # observed as the block cursor never appearing on click, only on
+    # keyboard movement (<KeyRelease> is a separate tag, unaffected).
+    if {%b == 1} { cursor-click-count-update [.ed.t index insert] }
+}
 bind .ed.t <<Modified>> {
     if {[.ed.t edit modified]} { set ::dirty 1; .ed.t edit modified false }
     ed-status
@@ -2639,15 +2761,16 @@ proc help-dialog {} {
         set txt [.ed.t get 1.0 end-1c]
         set wc    [llength [regexp -all -inline {\S+} $txt]]
         set chars [string length $txt]
+        set wc_nc [words-no-comments $txt]
         set today_wc [daily-today $wc]
-        set file_entries [list "Words" $wc "Chars" $chars]
+        set file_entries [list "Words" $wc "Words (no comments)" $wc_nc "Chars" $chars]
         if {$::cfg_word_goal > 0} {
             lappend file_entries "Today" "+$today_wc / $::cfg_word_goal"
         } else {
             lappend file_entries "Today" "+$today_wc"
         }
         lappend sections [t help_file_info] $file_entries
-        incr height 5
+        incr height 6
     }
     lappend sections \
         [t help_editor_sect] [list \
@@ -2729,6 +2852,8 @@ proc help-dialog {} {
     bind $w.t <KeyPress-q> "[list after idle [list destroy $w]]; break"
     bind $w.t <Control-h>  "[list after idle [list destroy $w]]; break"
     bind $w   <Control-h>  [list after idle [list destroy $w]]
+    bind $w.t <Escape>     "[list after idle [list destroy $w]]; break"
+    bind $w   <Escape>     [list after idle [list destroy $w]]
     focus $w.t
 }
 
@@ -2780,8 +2905,15 @@ proc typewriter-toggle {} {
         set _mh [expr {$::cfg_margin_height * ($::typewriter_mode ? 2 : 1)}]
         set _sp [expr {$::cfg_split_shrink_margin ? max(1,$::cfg_margin_width/2) : $::cfg_margin_width}]
         set _sp [expr {$_sp * ($::typewriter_mode ? 2 : 1)}]
-        catch { .ed.t configure -padx [expr {$_mw/3}] -pady [expr {$_mh/3}] }
-        catch { pack configure .ed.t -padx [expr {$_mw - $_mw/3}] -pady [expr {$_mh - $_mh/3}] }
+        if {[ed-limit-width-cols] eq ""} {
+            catch { .ed.t configure -padx [expr {$_mw/3}] -pady [expr {$_mh/3}] }
+            catch { pack configure .ed.t -padx [expr {$_mw - $_mw/3}] -pady [expr {$_mh - $_mh/3}] }
+        } else {
+            # Fixed-width column stays fixed regardless of typewriter mode -
+            # only the vertical breathing room doubles, like margin mode does.
+            catch { .ed.t configure -pady [expr {$_mh/3}] }
+            catch { pack configure .ed.t -pady [expr {$_mh - $_mh/3}] }
+        }
         if {$::toc_panel_open} { toc-panel-update-margin 1 }
         foreach side {l r} {
             set _sp_in [expr {$_sp/3}]; set _sp_out [expr {$_sp - $_sp/3}]
@@ -2926,13 +3058,10 @@ proc ini-reload {} {
         ? [list $::cfg_bar_font_family [expr {-max(6, $::cfg_bar_height - 2*$_bpad)}]] \
         : [list $::cfg_bar_font_family 10]}]
     catch { .ed.t configure -font $f \
-        -padx [expr {$::cfg_margin_width/3}] -pady [expr {$::cfg_margin_height/3}] \
         -blockcursor 0 \
         -insertwidth [expr {$::cfg_block_cursor_gui ? 0 : 2}] \
         -insertofftime [expr {$::cfg_block_cursor_gui ? 0 : ($::cfg_blink_cursor ? 300 : 0)}] }
-    catch { pack configure .ed.t \
-        -padx [expr {$::cfg_margin_width - $::cfg_margin_width/3}] \
-        -pady [expr {$::cfg_margin_height - $::cfg_margin_height/3}] }
+    ed-apply-main-width .ed.t
     if {[info exists ::toc_panel_open] && $::toc_panel_open} { toc-panel-update-margin 1 }
     catch { .ed.t tag configure heading -font [list $::cfg_font_family $::cfg_font_size bold] }
     foreach side {l r} {

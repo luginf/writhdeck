@@ -549,9 +549,33 @@ proc analyse-dialog {fpath} {
     tkwait window $w
 }
 
+# Current cursor line in the editor, if $fpath is the file currently open
+# there (0 otherwise - no known cursor position, e.g. invoked from the
+# browser on a file that isn't open).
+proc repetitions-current-line {fpath} {
+    if {[winfo ismapped .ed] && $::filename ne "" \
+            && [file normalize $fpath] eq [file normalize $::filename]} {
+        return [lindex [split [[primary-ed] index insert] .] 0]
+    }
+    return 0
+}
+
+# Scrolls text widget $t so that its line $line is centered in the visible
+# area (falls back to a plain "see" if the widget geometry isn't known yet).
+proc dlg-text-center-line {t line} {
+    if {![winfo exists $t]} return
+    update idletasks
+    set lh [font metrics [$t cget -font] -linespace]
+    if {$lh <= 0} { $t see $line.0; return }
+    set visible [expr {max(1, [winfo height $t] / $lh)}]
+    set top [expr {max(1, $line - $visible / 2)}]
+    $t yview ${top}.0
+}
+
 proc repetitions-dialog {fpath} {
     if {![file exists $fpath]} return
     lassign [find-repetitions $fpath] level1 level2
+    set _curline [repetitions-current-line $fpath]
 
     set w .rpdlg
     catch {destroy $w}
@@ -573,6 +597,7 @@ proc repetitions-dialog {fpath} {
     $w.f.t tag configure dim_tag     -foreground $::fg_bar
 
     set _rn 0
+    set _rowlines {}
     $w.f.t configure -state normal
     if {[llength $level1] == 0} {
         $w.f.t insert end "\n  [t br_repetitions_empty]\n" dim_tag
@@ -581,6 +606,7 @@ proc repetitions-dialog {fpath} {
         foreach row $level1 {
             lassign $row word1 line1 word2 line2 gap
             set _tag "rephit$_rn"; incr _rn
+            lappend _rowlines [list [lindex [split [$w.f.t index end-1c] .] 0] $line1]
             $w.f.t insert end "  \"$word1\" ([t br_repetitions_line $line1])  ->  \"$word2\" ([t br_repetitions_line $line2])   [t br_repetitions_distance $gap]\n" [list dim_tag $_tag]
             $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $line2 $word2]; break"
             $w.f.t tag bind $_tag <Enter> [list $w.f.t configure -cursor hand2]
@@ -593,6 +619,7 @@ proc repetitions-dialog {fpath} {
             foreach row $level2 {
                 lassign $row word1 line1 word2 line2 gap
                 set _tag "rephit$_rn"; incr _rn
+                lappend _rowlines [list [lindex [split [$w.f.t index end-1c] .] 0] $line1]
                 $w.f.t insert end "  \"$word1\" ([t br_repetitions_line $line1])  ->  \"$word2\" ([t br_repetitions_line $line2])   [t br_repetitions_distance $gap]\n" [list dim_tag $_tag]
                 $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $line2 $word2]; break"
                 $w.f.t tag bind $_tag <Enter> [list $w.f.t configure -cursor hand2]
@@ -603,6 +630,20 @@ proc repetitions-dialog {fpath} {
         $w.f.t insert end "\n  [t br_repetitions_hidden_off]\n" dim_tag
     }
     $w.f.t configure -state disabled
+
+    # Row nearest the editor's current line (if known), so the repetition
+    # list opens already centered on where the user is writing instead of
+    # always at the top. Resolved here (geometry not final yet); actually
+    # centered further down, once the window is packed and realized.
+    set _best_dl ""
+    if {$_curline > 0 && [llength $_rowlines]} {
+        set _best_diff ""
+        foreach _r $_rowlines {
+            lassign $_r _dl _sl
+            set _diff [expr {abs($_sl - $_curline)}]
+            if {$_best_diff eq "" || $_diff < $_best_diff} { set _best_diff $_diff; set _best_dl $_dl }
+        }
+    }
 
     pack $w.f.sb -side right -fill y
     pack $w.f.t  -side left  -fill both -expand 1
@@ -618,6 +659,7 @@ proc repetitions-dialog {fpath} {
     bind $w <Destroy> [list repetitions-clear-highlight]
     update
     if {![winfo exists $w]} return
+    if {$_best_dl ne ""} { dlg-text-center-line $w.f.t $_best_dl }
     catch {grab $w}
     focus $w.ok
     tkwait window $w
@@ -954,7 +996,7 @@ proc tui-word-occurrences {fpath rows cols} {
     }
 }
 
-proc tui-analyse-dialog {fpath rows cols} {
+proc tui-analyse-dialog {fpath rows cols {curline 0}} {
     set data [analyse-data $fpath]
     if {$data eq {}} return
     lassign $data total nsec sdata
@@ -1011,7 +1053,7 @@ proc tui-analyse-dialog {fpath rows cols} {
         set _k ""; while {$_k eq ""} { set _k [tui-getch] }
         switch -- $_k {
             q       { break }
-            r       { tui-repetitions-dialog $fpath $rows $cols
+            r       { tui-repetitions-dialog $fpath $rows $cols $curline
                       if {$::tui_rep_jump ne ""} { break } }
             w       { tui-word-occurrences $fpath $rows $cols
                       puts -nonewline "\033\[2J\033\[H"; flush stdout }
@@ -1033,7 +1075,7 @@ proc tui-analyse-dialog {fpath rows cols} {
     }
 }
 
-proc tui-repetitions-dialog {fpath rows cols} {
+proc tui-repetitions-dialog {fpath rows cols {curline 0}} {
     lassign [find-repetitions $fpath] level1 level2
 
     # Each entry: {text inv jumpline} - jumpline is the target line number
@@ -1070,11 +1112,21 @@ proc tui-repetitions-dialog {fpath rows cols} {
     set _total  [llength $all_lines]
     set _scroll 0
 
-    # first selectable (jumpable) row, if any
+    # Selectable (jumpable) row nearest the editor's current line, if known
+    # (falls back to the first selectable row otherwise) - so the dialog
+    # opens already showing where the user is writing.
     set _cur -1
+    set _bestdiff ""
     for {set _i 0} {$_i < $_total} {incr _i} {
-        if {[lindex [lindex $all_lines $_i] 2] ne ""} { set _cur $_i; break }
+        set _jl [lindex [lindex $all_lines $_i] 2]
+        if {$_jl eq ""} continue
+        if {$_cur < 0} { set _cur $_i }
+        if {$curline > 0} {
+            set _diff [expr {abs($_jl - $curline)}]
+            if {$_bestdiff eq "" || $_diff < $_bestdiff} { set _bestdiff $_diff; set _cur $_i }
+        }
     }
+    if {$_cur >= 0} { set _scroll [expr {max(0, $_cur - $_usable / 2)}] }
 
     puts -nonewline "\033\[2J\033\[H"; flush stdout
 

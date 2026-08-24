@@ -29,7 +29,7 @@ _w=$(stty -g 2>/dev/null); trap '[ -n "$_w" ] && stty "$_w" 2>/dev/null' EXIT IN
 #
 # # # # # # # # # # # #
 
-set ::version          "v20260811"
+set ::version          "v20260823"
 
 # bail out immediately when invoked by bash tab-completion
 if {[info exists ::env(COMP_LINE)] || [info exists ::env(COMP_POINT)]} { exit 0 }
@@ -365,6 +365,8 @@ set ::cfg_profile  "default"
 set ::cfg_profiles {}
 set ::cfg_margin_width        60
 set ::cfg_margin_height       40
+set ::cfg_limit_width_enabled 0
+set ::cfg_limit_width         82
 set ::cfg_split_shrink_margin 1
 set ::cfg_watch_file          1
 set ::cfg_hemingway_mode      0
@@ -600,6 +602,7 @@ proc profile-apply {name} {
     foreach {key var} {
         margin_width     ::cfg_margin_width
         margin_height    ::cfg_margin_height
+        limit_width      ::cfg_limit_width
         font_size        ::cfg_font_size
         font_family      ::cfg_font_family
         bar_font_family  ::cfg_bar_font_family
@@ -616,9 +619,10 @@ proc profile-apply {name} {
         if {[dict exists $d $key]} { set $var [dict get $d $key] }
     }
     foreach {key var} {
-        dark_mode        ::cfg_dark_mode
-        block_cursor_gui ::cfg_block_cursor_gui
-        blink_cursor     ::cfg_blink_cursor
+        dark_mode          ::cfg_dark_mode
+        block_cursor_gui   ::cfg_block_cursor_gui
+        blink_cursor       ::cfg_blink_cursor
+        limit_width_enabled ::cfg_limit_width_enabled
     } {
         if {[dict exists $d $key]} { set $var [string is true [dict get $d $key]] }
     }
@@ -717,6 +721,8 @@ proc ini-load {} {
                 profile          { set ::cfg_profile         $v }
                 margin_width          { set ::cfg_margin_width        $v }
                 margin_height         { set ::cfg_margin_height       $v }
+                limit_width_enabled   { set ::cfg_limit_width_enabled [string is true $v] }
+                limit_width           { set ::cfg_limit_width         $v }
                 split_shrink_margin   { set ::cfg_split_shrink_margin [string is true $v] }
                 watch_file            { set ::cfg_watch_file          [string is true $v] }
                 hemingway_mode        { set ::cfg_hemingway_mode      [string is true $v] }
@@ -897,6 +903,9 @@ proc ini-save {} {
     puts $fh "% bar: show the editor status bar (no = hide it; the browser bar is unaffected; search field and ESC menu still appear, sized by bar_height)"
     puts $fh "bar                  = [expr {$::cfg_bar_show            ? "yes" : "no"}]"
     puts $fh "line_numbers         = [expr {$::cfg_line_numbers         ? "yes" : "no"}]"
+    puts $fh "% limit_width_enabled/limit_width: fixed character column instead of margins - GUI and TUI"
+    puts $fh "limit_width_enabled  = [expr {$::cfg_limit_width_enabled  ? "yes" : "no"}]"
+    puts $fh "limit_width          = $::cfg_limit_width"
     puts $fh "cursor_restore       = [expr {$::cfg_cursor_restore       ? "yes" : "no"}]"
     puts $fh "toc_pinned           = [expr {$::cfg_toc_pinned           ? "yes" : "no"}]"
     puts $fh "block_cursor_gui     = [expr {$::cfg_block_cursor_gui     ? "yes" : "no"}]"
@@ -1007,7 +1016,7 @@ proc ini-save {} {
         puts $fh "= $pname ="
         puts $fh "\[$pname\]"
         set d [dict get $::cfg_profiles $pname]
-        foreach key {margin_width margin_height
+        foreach key {margin_width margin_height limit_width_enabled limit_width
                      font_size font_family bar_font_family line_spacing bar_height
                      word_goal dark_mode lang block_cursor_gui blink_cursor line_numbers
                      status_left status_center status_right help_bar} {
@@ -1324,6 +1333,7 @@ dict set ::i18n en {
     help_file_info     "File info"
     help_sel_info      "Selection info"
     help_words_chars   "Words: %-8d  Chars: %d"
+    help_words_no_comments "Words, no comments: %d"
     help_k_save        "Save"
     help_k_undo        "Undo"
     help_k_redo        "Redo"
@@ -1414,6 +1424,7 @@ dict set ::i18n fr {
     help_file_info     "Infos fichier"
     help_sel_info      "Infos sélection"
     help_words_chars   "Mots : %-8d  Caract. : %d"
+    help_words_no_comments "Mots hors commentaires : %d"
     help_k_save        "Enregistrer"
     help_k_undo        "Annuler"
     help_k_redo        "Rétablir"
@@ -1581,6 +1592,21 @@ proc heading-re {} {
 proc parse-comment {line} {
     if {$::cached_comment_re eq ""} { return 0 }
     return [regexp -- $::cached_comment_re $line]
+}
+
+# Word count of $content, skipping every line that starts with the comment
+# marker (::cfg_comment_marker, "%" by default). Used for the "words, no
+# comments" stat in help-dialog / tui-help-dialog.
+proc words-no-comments {content} {
+    if {$::cached_comment_re eq ""} {
+        return [llength [regexp -all -inline {\S+} $content]]
+    }
+    set n 0
+    foreach line [split $content "\n"] {
+        if {[parse-comment $line]} continue
+        incr n [llength [regexp -all -inline {\S+} $line]]
+    }
+    return $n
 }
 
 # A list item line: begins (after optional leading whitespace) with a bullet
@@ -2394,9 +2420,33 @@ proc analyse-dialog {fpath} {
     tkwait window $w
 }
 
+# Current cursor line in the editor, if $fpath is the file currently open
+# there (0 otherwise - no known cursor position, e.g. invoked from the
+# browser on a file that isn't open).
+proc repetitions-current-line {fpath} {
+    if {[winfo ismapped .ed] && $::filename ne "" \
+            && [file normalize $fpath] eq [file normalize $::filename]} {
+        return [lindex [split [[primary-ed] index insert] .] 0]
+    }
+    return 0
+}
+
+# Scrolls text widget $t so that its line $line is centered in the visible
+# area (falls back to a plain "see" if the widget geometry isn't known yet).
+proc dlg-text-center-line {t line} {
+    if {![winfo exists $t]} return
+    update idletasks
+    set lh [font metrics [$t cget -font] -linespace]
+    if {$lh <= 0} { $t see $line.0; return }
+    set visible [expr {max(1, [winfo height $t] / $lh)}]
+    set top [expr {max(1, $line - $visible / 2)}]
+    $t yview ${top}.0
+}
+
 proc repetitions-dialog {fpath} {
     if {![file exists $fpath]} return
     lassign [find-repetitions $fpath] level1 level2
+    set _curline [repetitions-current-line $fpath]
 
     set w .rpdlg
     catch {destroy $w}
@@ -2418,6 +2468,7 @@ proc repetitions-dialog {fpath} {
     $w.f.t tag configure dim_tag     -foreground $::fg_bar
 
     set _rn 0
+    set _rowlines {}
     $w.f.t configure -state normal
     if {[llength $level1] == 0} {
         $w.f.t insert end "\n  [t br_repetitions_empty]\n" dim_tag
@@ -2426,6 +2477,7 @@ proc repetitions-dialog {fpath} {
         foreach row $level1 {
             lassign $row word1 line1 word2 line2 gap
             set _tag "rephit$_rn"; incr _rn
+            lappend _rowlines [list [lindex [split [$w.f.t index end-1c] .] 0] $line1]
             $w.f.t insert end "  \"$word1\" ([t br_repetitions_line $line1])  ->  \"$word2\" ([t br_repetitions_line $line2])   [t br_repetitions_distance $gap]\n" [list dim_tag $_tag]
             $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $line2 $word2]; break"
             $w.f.t tag bind $_tag <Enter> [list $w.f.t configure -cursor hand2]
@@ -2438,6 +2490,7 @@ proc repetitions-dialog {fpath} {
             foreach row $level2 {
                 lassign $row word1 line1 word2 line2 gap
                 set _tag "rephit$_rn"; incr _rn
+                lappend _rowlines [list [lindex [split [$w.f.t index end-1c] .] 0] $line1]
                 $w.f.t insert end "  \"$word1\" ([t br_repetitions_line $line1])  ->  \"$word2\" ([t br_repetitions_line $line2])   [t br_repetitions_distance $gap]\n" [list dim_tag $_tag]
                 $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $line2 $word2]; break"
                 $w.f.t tag bind $_tag <Enter> [list $w.f.t configure -cursor hand2]
@@ -2448,6 +2501,20 @@ proc repetitions-dialog {fpath} {
         $w.f.t insert end "\n  [t br_repetitions_hidden_off]\n" dim_tag
     }
     $w.f.t configure -state disabled
+
+    # Row nearest the editor's current line (if known), so the repetition
+    # list opens already centered on where the user is writing instead of
+    # always at the top. Resolved here (geometry not final yet); actually
+    # centered further down, once the window is packed and realized.
+    set _best_dl ""
+    if {$_curline > 0 && [llength $_rowlines]} {
+        set _best_diff ""
+        foreach _r $_rowlines {
+            lassign $_r _dl _sl
+            set _diff [expr {abs($_sl - $_curline)}]
+            if {$_best_diff eq "" || $_diff < $_best_diff} { set _best_diff $_diff; set _best_dl $_dl }
+        }
+    }
 
     pack $w.f.sb -side right -fill y
     pack $w.f.t  -side left  -fill both -expand 1
@@ -2463,6 +2530,7 @@ proc repetitions-dialog {fpath} {
     bind $w <Destroy> [list repetitions-clear-highlight]
     update
     if {![winfo exists $w]} return
+    if {$_best_dl ne ""} { dlg-text-center-line $w.f.t $_best_dl }
     catch {grab $w}
     focus $w.ok
     tkwait window $w
@@ -2799,7 +2867,7 @@ proc tui-word-occurrences {fpath rows cols} {
     }
 }
 
-proc tui-analyse-dialog {fpath rows cols} {
+proc tui-analyse-dialog {fpath rows cols {curline 0}} {
     set data [analyse-data $fpath]
     if {$data eq {}} return
     lassign $data total nsec sdata
@@ -2856,7 +2924,7 @@ proc tui-analyse-dialog {fpath rows cols} {
         set _k ""; while {$_k eq ""} { set _k [tui-getch] }
         switch -- $_k {
             q       { break }
-            r       { tui-repetitions-dialog $fpath $rows $cols
+            r       { tui-repetitions-dialog $fpath $rows $cols $curline
                       if {$::tui_rep_jump ne ""} { break } }
             w       { tui-word-occurrences $fpath $rows $cols
                       puts -nonewline "\033\[2J\033\[H"; flush stdout }
@@ -2878,7 +2946,7 @@ proc tui-analyse-dialog {fpath rows cols} {
     }
 }
 
-proc tui-repetitions-dialog {fpath rows cols} {
+proc tui-repetitions-dialog {fpath rows cols {curline 0}} {
     lassign [find-repetitions $fpath] level1 level2
 
     # Each entry: {text inv jumpline} - jumpline is the target line number
@@ -2915,11 +2983,21 @@ proc tui-repetitions-dialog {fpath rows cols} {
     set _total  [llength $all_lines]
     set _scroll 0
 
-    # first selectable (jumpable) row, if any
+    # Selectable (jumpable) row nearest the editor's current line, if known
+    # (falls back to the first selectable row otherwise) - so the dialog
+    # opens already showing where the user is writing.
     set _cur -1
+    set _bestdiff ""
     for {set _i 0} {$_i < $_total} {incr _i} {
-        if {[lindex [lindex $all_lines $_i] 2] ne ""} { set _cur $_i; break }
+        set _jl [lindex [lindex $all_lines $_i] 2]
+        if {$_jl eq ""} continue
+        if {$_cur < 0} { set _cur $_i }
+        if {$curline > 0} {
+            set _diff [expr {abs($_jl - $curline)}]
+            if {$_bestdiff eq "" || $_diff < $_bestdiff} { set _bestdiff $_diff; set _cur $_i }
+        }
     }
+    if {$_cur >= 0} { set _scroll [expr {max(0, $_cur - $_usable / 2)}] }
 
     puts -nonewline "\033\[2J\033\[H"; flush stdout
 
@@ -3523,7 +3601,7 @@ proc tui-help {row text cols {zone left}} {
     tui-attr off
 }
 
-proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1}} {
+proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1} {wc_nc -1}} {
     set lbl_save   $::cfg_lbl_save;   set lbl_close  $::cfg_lbl_close
     set lbl_undo   $::cfg_lbl_undo;   set lbl_selall $::cfg_lbl_sel_all
     set lbl_sticky $::cfg_lbl_sticky; set lbl_copy   $::cfg_lbl_copy
@@ -3560,7 +3638,11 @@ proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1}} {
         set _goal_str [expr {$::cfg_word_goal > 0 ? " / $::cfg_word_goal" : ""}]
         lappend lines \
             [list "  [t help_file_info]" 1] \
-            [list [format "  [t help_words_chars]" $wc $cc] 0] \
+            [list [format "  [t help_words_chars]" $wc $cc] 0]
+        if {$wc_nc >= 0} {
+            lappend lines [list [format "  [t help_words_no_comments]" $wc_nc] 0]
+        }
+        lappend lines \
             [list "  [t br_stats_today]: +${_today_wc}${_goal_str}" 0] \
             [list "" 0]
     }
@@ -3624,7 +3706,7 @@ proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1}} {
         tui-bar [expr {$rows-1}] $hint "" $cols
         flush stdout
         set key [tui-getch]
-        if {$key eq "q" || $key eq $::cfg_tui_help} break
+        if {$key eq "q" || $key eq $::cfg_tui_help || $key eq "ESC"} break
         if {$key eq "UP"   && $scroll > 0}            { incr scroll -1 }
         if {$key eq "DOWN" && $scroll < $max_scroll}  { incr scroll  1 }
     }
@@ -4681,8 +4763,28 @@ proc tui-editor {filepath {init_state {}}} {
         set roff  [expr {$::cfg_console_margin_rows * $_hm}]
         set marg  [expr {$::cfg_console_margin_cols * $_hm}]
         set ln_w  [expr {$::cfg_line_numbers ? [string length [llength $lines]] + 2 : 0}]
-        set coff  [expr {$marg + $ln_w}]
-        set tw    [expr {max(1, $cols - $coff - $marg - 1)}]   ;# -1 for scroll indicator
+        # limit_width mode (GUI equivalent: ed-apply-main-width, CLAUDE.editor.md):
+        # fixed character column instead of margin-based width, centered in
+        # whatever horizontal space remains after the line-number gutter.
+        # lmarg (left margin before line numbers/text) replaces marg for this
+        # row only - unlike marg, it is not mirrored on the right (there is no
+        # separate "right margin" var; the row-fill below computes whatever's
+        # left directly from coff instead of algebraically re-deriving it from
+        # marg, so it doesn't matter that lmarg and the implied right gap
+        # differ). Split view is excluded, same as the GUI: pane width is
+        # already fixed by the split itself, not by margins.
+        if {$::cfg_limit_width_enabled && !$split} {
+            set _lwn [expr {([string is integer -strict $::cfg_limit_width] \
+                              && $::cfg_limit_width >= 10) ? $::cfg_limit_width : 82}]
+            set _avail [expr {max(1, $cols - $ln_w - 1)}]   ;# -1 for scroll indicator
+            set tw     [expr {max(1, min($_lwn, $_avail))}]
+            set lmarg  [expr {max(0, ($_avail - $tw) / 2)}]
+            set coff   [expr {$lmarg + $ln_w}]
+        } else {
+            set lmarg $marg
+            set coff  [expr {$marg + $ln_w}]
+            set tw    [expr {max(1, $cols - $coff - $marg - 1)}]   ;# -1 for scroll indicator
+        }
         set _hm_bar [expr {$::typewriter_mode && $::cfg_hemingway_mode}]
         set th    [expr {max(1, $rows - ($::typewriter_mode && $::cfg_hemingway_mode ? 0 : 2) - 2*$roff)}]
         if {$split} {
@@ -4788,7 +4890,7 @@ proc tui-editor {filepath {init_state {}}} {
             # left margin + line number - written inline from col 0 (no tui-move within line)
             if {$ln_w > 0 && $scol == 0} {
                 tui-attr dim
-                puts -nonewline "[string repeat { } $marg][format "%[expr {$ln_w-1}]d " $li]"
+                puts -nonewline "[string repeat { } $lmarg][format "%[expr {$ln_w-1}]d " $li]"
                 tui-attr off
             } else {
                 puts -nonewline [string repeat { } $coff]
@@ -4836,9 +4938,16 @@ proc tui-editor {filepath {init_state {}}} {
                 }
                 tui-render-inline-seg $seg $scol $_spans $sf $st
             }
-            # right padding - fill to end of line with spaces (no \033[K)
+            # right padding - fill to end of line with spaces (no \033[K).
+            # Computed directly from coff/cols (or half, in split view) rather
+            # than algebraically re-deriving it from tw+marg (tw - seg_len +
+            # marg + ...), which only cancels back out to the right amount
+            # when tw itself was computed as cols - coff - marg - ... - true
+            # in margin mode, but not in limit_width mode, where tw and coff
+            # follow a different formula (see the layout section above).
             tui-attr off
-            puts -nonewline [string repeat { } [expr {$tw - $seg_len + $marg + ($split ? 0 : 1)}]]
+            set _rowlim [expr {$split ? $half : $cols}]
+            puts -nonewline [string repeat { } [expr {$_rowlim - $coff - $seg_len - ($split ? 0 : 1)}]]
         }
 
         # -- scroll indicator --------------------------------------------------
@@ -5323,7 +5432,7 @@ proc tui-editor {filepath {init_state {}}} {
                         if {[info procs tui-analyse-dialog] ne ""} {
                             set _ap $filepath
                             if {$_ap eq ""} { set _ap [scratch-tmpfile [join $lines "\n"]] }
-                            tui-analyse-dialog $_ap $rows $cols
+                            tui-analyse-dialog $_ap $rows $cols $cy
                             if {$filepath eq ""} { catch {file delete $_ap} }
                             if {$::tui_rep_jump ne ""} {
                                 set cy [expr {min($::tui_rep_jump, [llength $lines])}]; set cx 0
@@ -5595,7 +5704,7 @@ proc tui-editor {filepath {init_state {}}} {
                         set _sel_wc [llength [regexp -all -inline {\S+} $_stxt]]
                         set _sel_cc [string length $_stxt]
                     }
-                    tui-help-dialog $rows $cols $wc_cached $cc_cached $_sel_wc $_sel_cc
+                    tui-help-dialog $rows $cols $wc_cached $cc_cached $_sel_wc $_sel_cc [words-no-comments [join $lines "\n"]]
                     puts -nonewline "\033\[2J\033\[H"; flush stdout
                     set wrap_dirty 1
                     set clear_sel 0

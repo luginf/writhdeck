@@ -250,9 +250,11 @@ br_ma_cle    "Ma chaîne"    # dans le bloc fr {}
 
 **Dialogue de confirmation** — `quit-app` ne demande de sauvegarder que si `$::filename ne "" || $::scratchpad`.
 
-**Aide GUI** — fermeture uniquement par `q`, `Ctrl+H` ou bouton Close (pas Escape/Return). Utiliser `after idle [list destroy $w]` + `break` pour les bindings clavier sur le widget texte, sinon Tk tente d'accéder au widget détruit via `<<TkTextBackspace>>`.
+**Aide GUI** — fermeture par `q`, `Ctrl+H`, `Escape` ou bouton Close (Escape ajouté 2026-08-23, en plus de Ctrl+H qui reste fonctionnel). Utiliser `after idle [list destroy $w]` + `break` pour les bindings clavier sur le widget texte, sinon Tk tente d'accéder au widget détruit via `<<TkTextBackspace>>`.
 
-**Aide TUI** — boucle scroll : `q` ou `$::cfg_tui_help` pour quitter, `UP`/`DOWN` pour défiler.
+**Aide TUI** — boucle scroll : `q`, `$::cfg_tui_help` ou `ESC` pour quitter, `UP`/`DOWN` pour défiler.
+
+**Stat "words hors commentaire"** — section "File info"/"Infos fichier" du dialogue d'aide (Ctrl+H, GUI et TUI) : en plus de Words/Chars/Today, une ligne "Words (no comments)" compte les mots en excluant les lignes qui commencent par `::cfg_comment_marker` (`%` par défaut). Calculée via `words-no-comments {content}` (`src/common.tcl`, partagé GUI/TUI, indépendant du réglage `cfg_analysis_ignore_comments` qui ne concerne que orthographe/répétitions/occurrences).
 
 **Ctrl+O** — `open-file-dialog` utilise le dossier du fichier en cours (`$::filename`) si appelée sans argument, sinon `DOCS_DIR_DEFAULT`.
 
@@ -440,6 +442,16 @@ Voir `src/i18n/README.md` pour le guide complet (format, ajout de langue, format
 - **Filtre browser** : taper des lettres filtre les fichiers en temps réel.
 - **Split view tablette** : deux panneaux côte à côte sur tablette (F10 déjà implémenté, split non).
 - **i18n** : interface EN + FR (chaînes actuellement toutes en dur en anglais).
+
+## Récemment implémenté (session 2026-08-23)
+
+- **Répétitions — ouverture centrée sur la ligne courante** : `repetitions-dialog` (GUI, `src/analysis.tcl`) et `tui-repetitions-dialog`/`tui-analyse-dialog` (TUI) déterminent la ligne d'édition en cours (`repetitions-current-line` en GUI via `primary-ed`/`::filename` ; paramètre `curline` propagé depuis `cy` en TUI) et font défiler la liste pour centrer la ligne dont la répétition est la plus proche (ou l'ouverture au niveau habituel si aucune ligne courante n'est connue, ex. appelé depuis le browser sur un fichier non ouvert). GUI : nouveau helper générique `dlg-text-center-line {t line}` (calcule les lignes visibles via `font metrics -linespace`, appelé après le `update`/pack pour une géométrie exacte — un appel trop précoce via `after idle` donnait un centrage faux). TUI : le scroll initial (`_scroll`) est calculé à partir de la ligne sélectionnée la plus proche au lieu de toujours démarrer à 0. Note : Tk `yview` refuse de scroller au-delà de la fin du contenu, donc une liste courte proche de sa fin ne sera pas centrée exactement (comportement normal, pas un bug).
+
+- **TOC épinglé — surlignage du chapitre courant en continu** : `toc-panel-select-near-cursor` (déjà existante) n'était appelée que depuis `toc-panel-refresh`, elle-même appelée uniquement à la fin de `highlight-headings` (donc seulement lors d'une modification de texte). Ajout d'un appel dans `ed-status` (`src/gui.tcl`, appelée à chaque déplacement du curseur — clic, flèches, frappe) guardé par `[info procs toc-panel-select-near-cursor] ne ""` — la sélection dans le panneau suit désormais le curseur même sans modifier le texte.
+
+- **Aide (Ctrl+H) — fermeture par Escape** : ajout de `bind $w.t <Escape>` / `bind $w <Escape>` dans `help-dialog` (GUI, `src/gui.tcl`) en plus des bindings `Ctrl+H`/`q` existants (comportement Ctrl+H inchangé). TUI : `tui-help-dialog` accepte aussi `ESC` (`tui-getch` retourne la chaîne `"ESC"` pour une touche Echap seule) en plus de `q`/`$::cfg_tui_help`.
+
+- **Nouvelle statistique "words hors commentaire"** : section "File info"/"Infos fichier" du dialogue d'aide (GUI et TUI) affiche désormais aussi le nombre de mots en excluant les lignes commençant par `::cfg_comment_marker` (`%` par défaut). Nouveau helper partagé `words-no-comments {content}` (`src/common.tcl`, hors `if {!$::no_gui}`) — volontairement indépendant du réglage `cfg_analysis_ignore_comments` (qui ne s'applique qu'aux outils Analyse : orthographe/répétitions/occurrences), donc toujours actif. Nouvelle clé i18n `help_words_no_comments` (bloc commun, 6 langues).
 
 ## Récemment implémenté (session 2026-06-10)
 

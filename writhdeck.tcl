@@ -29,7 +29,7 @@ _w=$(stty -g 2>/dev/null); trap '[ -n "$_w" ] && stty "$_w" 2>/dev/null' EXIT IN
 #
 # # # # # # # # # # # #
 
-set ::version          "v20260811"
+set ::version          "v20260823"
 
 # bail out immediately when invoked by bash tab-completion
 if {[info exists ::env(COMP_LINE)] || [info exists ::env(COMP_POINT)]} { exit 0 }
@@ -429,6 +429,8 @@ set ::cfg_profile  "default"
 set ::cfg_profiles {}
 set ::cfg_margin_width        60
 set ::cfg_margin_height       40
+set ::cfg_limit_width_enabled 0
+set ::cfg_limit_width         82
 set ::cfg_split_shrink_margin 1
 set ::cfg_watch_file          1
 set ::cfg_hemingway_mode      0
@@ -664,6 +666,7 @@ proc profile-apply {name} {
     foreach {key var} {
         margin_width     ::cfg_margin_width
         margin_height    ::cfg_margin_height
+        limit_width      ::cfg_limit_width
         font_size        ::cfg_font_size
         font_family      ::cfg_font_family
         bar_font_family  ::cfg_bar_font_family
@@ -680,9 +683,10 @@ proc profile-apply {name} {
         if {[dict exists $d $key]} { set $var [dict get $d $key] }
     }
     foreach {key var} {
-        dark_mode        ::cfg_dark_mode
-        block_cursor_gui ::cfg_block_cursor_gui
-        blink_cursor     ::cfg_blink_cursor
+        dark_mode          ::cfg_dark_mode
+        block_cursor_gui   ::cfg_block_cursor_gui
+        blink_cursor       ::cfg_blink_cursor
+        limit_width_enabled ::cfg_limit_width_enabled
     } {
         if {[dict exists $d $key]} { set $var [string is true [dict get $d $key]] }
     }
@@ -781,6 +785,8 @@ proc ini-load {} {
                 profile          { set ::cfg_profile         $v }
                 margin_width          { set ::cfg_margin_width        $v }
                 margin_height         { set ::cfg_margin_height       $v }
+                limit_width_enabled   { set ::cfg_limit_width_enabled [string is true $v] }
+                limit_width           { set ::cfg_limit_width         $v }
                 split_shrink_margin   { set ::cfg_split_shrink_margin [string is true $v] }
                 watch_file            { set ::cfg_watch_file          [string is true $v] }
                 hemingway_mode        { set ::cfg_hemingway_mode      [string is true $v] }
@@ -961,6 +967,9 @@ proc ini-save {} {
     puts $fh "% bar: show the editor status bar (no = hide it; the browser bar is unaffected; search field and ESC menu still appear, sized by bar_height)"
     puts $fh "bar                  = [expr {$::cfg_bar_show            ? "yes" : "no"}]"
     puts $fh "line_numbers         = [expr {$::cfg_line_numbers         ? "yes" : "no"}]"
+    puts $fh "% limit_width_enabled/limit_width: fixed character column instead of margins - GUI and TUI"
+    puts $fh "limit_width_enabled  = [expr {$::cfg_limit_width_enabled  ? "yes" : "no"}]"
+    puts $fh "limit_width          = $::cfg_limit_width"
     puts $fh "cursor_restore       = [expr {$::cfg_cursor_restore       ? "yes" : "no"}]"
     puts $fh "toc_pinned           = [expr {$::cfg_toc_pinned           ? "yes" : "no"}]"
     puts $fh "block_cursor_gui     = [expr {$::cfg_block_cursor_gui     ? "yes" : "no"}]"
@@ -1071,7 +1080,7 @@ proc ini-save {} {
         puts $fh "= $pname ="
         puts $fh "\[$pname\]"
         set d [dict get $::cfg_profiles $pname]
-        foreach key {margin_width margin_height
+        foreach key {margin_width margin_height limit_width_enabled limit_width
                      font_size font_family bar_font_family line_spacing bar_height
                      word_goal dark_mode lang block_cursor_gui blink_cursor line_numbers
                      status_left status_center status_right help_bar} {
@@ -1526,6 +1535,7 @@ dict set ::i18n en {
     help_file_info     "File info"
     help_sel_info      "Selection info"
     help_words_chars   "Words: %-8d  Chars: %d"
+    help_words_no_comments "Words, no comments: %d"
     help_k_save        "Save"
     help_k_undo        "Undo"
     help_k_redo        "Redo"
@@ -1609,6 +1619,7 @@ dict set ::i18n_gui en {
     profile_config_size    "Font size:"
     profile_config_margin_w "Margin width:"
     profile_config_margin_h "Margin height:"
+    profile_config_limit_width "Limit text width:"
     profile_config_word_goal "Daily word goal:"
     profile_config_dark_mode "Dark mode:"
     profile_config_apply   "Apply"
@@ -1789,6 +1800,7 @@ dict set ::i18n de {
     help_file_info     "Dateiinfo"
     help_sel_info      "Auswahlinfo"
     help_words_chars   "Woerter: %-8d  Zeichen: %d"
+    help_words_no_comments "Woerter ohne Kommentare: %d"
     help_k_save        "Speichern"
     help_k_undo        "Rueckgaengig"
     help_k_redo        "Wiederherstellen"
@@ -1872,6 +1884,7 @@ dict set ::i18n_gui de {
     profile_config_size    "Schriftgroesse:"
     profile_config_margin_w "Randbreite:"
     profile_config_margin_h "Randhoehe:"
+    profile_config_limit_width "Textbreite begrenzen:"
     profile_config_word_goal "Tägliches Ziel:"
     profile_config_dark_mode "Dunkler Modus:"
     profile_config_apply   "Anwenden"
@@ -2052,6 +2065,7 @@ dict set ::i18n es {
     help_file_info     "Info del archivo"
     help_sel_info      "Info de seleccion"
     help_words_chars   "Palabras: %-8d  Caracteres: %d"
+    help_words_no_comments "Palabras sin comentarios: %d"
     help_k_save        "Guardar"
     help_k_undo        "Deshacer"
     help_k_redo        "Rehacer"
@@ -2135,6 +2149,7 @@ dict set ::i18n_gui es {
     profile_config_size    "Tamano de fuente:"
     profile_config_margin_w "Ancho de margen:"
     profile_config_margin_h "Alto de margen:"
+    profile_config_limit_width "Limitar ancho del texto:"
     profile_config_word_goal "Objetivo diario:"
     profile_config_dark_mode "Modo oscuro:"
     profile_config_apply   "Aplicar"
@@ -2315,6 +2330,7 @@ dict set ::i18n fr {
     help_file_info     "Infos fichier"
     help_sel_info      "Infos sélection"
     help_words_chars   "Mots : %-8d  Caract. : %d"
+    help_words_no_comments "Mots hors commentaires : %d"
     help_k_save        "Enregistrer"
     help_k_undo        "Annuler"
     help_k_redo        "Rétablir"
@@ -2398,6 +2414,7 @@ dict set ::i18n_gui fr {
     profile_config_size    "Taille :"
     profile_config_margin_w "Largeur marge :"
     profile_config_margin_h "Hauteur marge :"
+    profile_config_limit_width "Limiter largeur texte :"
     profile_config_word_goal "Objectif quotidien :"
     profile_config_dark_mode "Mode sombre :"
     profile_config_apply   "Appliquer"
@@ -2578,6 +2595,7 @@ dict set ::i18n ko {
     help_file_info     "파일 정보"
     help_sel_info      "선택 정보"
     help_words_chars   "단어: %-8d  문자: %d"
+    help_words_no_comments "주석 제외 단어: %d"
     help_k_save        "저장"
     help_k_undo        "실행 취소"
     help_k_redo        "다시 실행"
@@ -2661,6 +2679,7 @@ dict set ::i18n_gui ko {
     profile_config_size    "글꼴 크기:"
     profile_config_margin_w "여백 너비:"
     profile_config_margin_h "여백 높이:"
+    profile_config_limit_width "텍스트 너비 제한:"
     profile_config_word_goal "일일 목표:"
     profile_config_dark_mode "어두운 모드:"
     profile_config_apply   "적용"
@@ -2841,6 +2860,7 @@ dict set ::i18n no {
     help_file_info     "Filinfo"
     help_sel_info      "Valginformasjon"
     help_words_chars   "Ord: %-8d  Tegn: %d"
+    help_words_no_comments "Ord uten kommentarer: %d"
     help_k_save        "Lagre"
     help_k_undo        "Angre"
     help_k_redo        "Gjør igjen"
@@ -2924,6 +2944,7 @@ dict set ::i18n_gui no {
     profile_config_size    "Skriftstørrelse:"
     profile_config_margin_w "Marginebredde:"
     profile_config_margin_h "Marginehøyde:"
+    profile_config_limit_width "Begrens tekstbredde:"
     profile_config_word_goal "Daglig mål:"
     profile_config_dark_mode "Mørk modus:"
     profile_config_apply   "Bruk"
@@ -3181,6 +3202,21 @@ proc heading-re {} {
 proc parse-comment {line} {
     if {$::cached_comment_re eq ""} { return 0 }
     return [regexp -- $::cached_comment_re $line]
+}
+
+# Word count of $content, skipping every line that starts with the comment
+# marker (::cfg_comment_marker, "%" by default). Used for the "words, no
+# comments" stat in help-dialog / tui-help-dialog.
+proc words-no-comments {content} {
+    if {$::cached_comment_re eq ""} {
+        return [llength [regexp -all -inline {\S+} $content]]
+    }
+    set n 0
+    foreach line [split $content "\n"] {
+        if {[parse-comment $line]} continue
+        incr n [llength [regexp -all -inline {\S+} $line]]
+    }
+    return $n
 }
 
 # A list item line: begins (after optional leading whitespace) with a bullet
@@ -3994,9 +4030,33 @@ proc analyse-dialog {fpath} {
     tkwait window $w
 }
 
+# Current cursor line in the editor, if $fpath is the file currently open
+# there (0 otherwise - no known cursor position, e.g. invoked from the
+# browser on a file that isn't open).
+proc repetitions-current-line {fpath} {
+    if {[winfo ismapped .ed] && $::filename ne "" \
+            && [file normalize $fpath] eq [file normalize $::filename]} {
+        return [lindex [split [[primary-ed] index insert] .] 0]
+    }
+    return 0
+}
+
+# Scrolls text widget $t so that its line $line is centered in the visible
+# area (falls back to a plain "see" if the widget geometry isn't known yet).
+proc dlg-text-center-line {t line} {
+    if {![winfo exists $t]} return
+    update idletasks
+    set lh [font metrics [$t cget -font] -linespace]
+    if {$lh <= 0} { $t see $line.0; return }
+    set visible [expr {max(1, [winfo height $t] / $lh)}]
+    set top [expr {max(1, $line - $visible / 2)}]
+    $t yview ${top}.0
+}
+
 proc repetitions-dialog {fpath} {
     if {![file exists $fpath]} return
     lassign [find-repetitions $fpath] level1 level2
+    set _curline [repetitions-current-line $fpath]
 
     set w .rpdlg
     catch {destroy $w}
@@ -4018,6 +4078,7 @@ proc repetitions-dialog {fpath} {
     $w.f.t tag configure dim_tag     -foreground $::fg_bar
 
     set _rn 0
+    set _rowlines {}
     $w.f.t configure -state normal
     if {[llength $level1] == 0} {
         $w.f.t insert end "\n  [t br_repetitions_empty]\n" dim_tag
@@ -4026,6 +4087,7 @@ proc repetitions-dialog {fpath} {
         foreach row $level1 {
             lassign $row word1 line1 word2 line2 gap
             set _tag "rephit$_rn"; incr _rn
+            lappend _rowlines [list [lindex [split [$w.f.t index end-1c] .] 0] $line1]
             $w.f.t insert end "  \"$word1\" ([t br_repetitions_line $line1])  ->  \"$word2\" ([t br_repetitions_line $line2])   [t br_repetitions_distance $gap]\n" [list dim_tag $_tag]
             $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $line2 $word2]; break"
             $w.f.t tag bind $_tag <Enter> [list $w.f.t configure -cursor hand2]
@@ -4038,6 +4100,7 @@ proc repetitions-dialog {fpath} {
             foreach row $level2 {
                 lassign $row word1 line1 word2 line2 gap
                 set _tag "rephit$_rn"; incr _rn
+                lappend _rowlines [list [lindex [split [$w.f.t index end-1c] .] 0] $line1]
                 $w.f.t insert end "  \"$word1\" ([t br_repetitions_line $line1])  ->  \"$word2\" ([t br_repetitions_line $line2])   [t br_repetitions_distance $gap]\n" [list dim_tag $_tag]
                 $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $line2 $word2]; break"
                 $w.f.t tag bind $_tag <Enter> [list $w.f.t configure -cursor hand2]
@@ -4048,6 +4111,20 @@ proc repetitions-dialog {fpath} {
         $w.f.t insert end "\n  [t br_repetitions_hidden_off]\n" dim_tag
     }
     $w.f.t configure -state disabled
+
+    # Row nearest the editor's current line (if known), so the repetition
+    # list opens already centered on where the user is writing instead of
+    # always at the top. Resolved here (geometry not final yet); actually
+    # centered further down, once the window is packed and realized.
+    set _best_dl ""
+    if {$_curline > 0 && [llength $_rowlines]} {
+        set _best_diff ""
+        foreach _r $_rowlines {
+            lassign $_r _dl _sl
+            set _diff [expr {abs($_sl - $_curline)}]
+            if {$_best_diff eq "" || $_diff < $_best_diff} { set _best_diff $_diff; set _best_dl $_dl }
+        }
+    }
 
     pack $w.f.sb -side right -fill y
     pack $w.f.t  -side left  -fill both -expand 1
@@ -4063,6 +4140,7 @@ proc repetitions-dialog {fpath} {
     bind $w <Destroy> [list repetitions-clear-highlight]
     update
     if {![winfo exists $w]} return
+    if {$_best_dl ne ""} { dlg-text-center-line $w.f.t $_best_dl }
     catch {grab $w}
     focus $w.ok
     tkwait window $w
@@ -4399,7 +4477,7 @@ proc tui-word-occurrences {fpath rows cols} {
     }
 }
 
-proc tui-analyse-dialog {fpath rows cols} {
+proc tui-analyse-dialog {fpath rows cols {curline 0}} {
     set data [analyse-data $fpath]
     if {$data eq {}} return
     lassign $data total nsec sdata
@@ -4456,7 +4534,7 @@ proc tui-analyse-dialog {fpath rows cols} {
         set _k ""; while {$_k eq ""} { set _k [tui-getch] }
         switch -- $_k {
             q       { break }
-            r       { tui-repetitions-dialog $fpath $rows $cols
+            r       { tui-repetitions-dialog $fpath $rows $cols $curline
                       if {$::tui_rep_jump ne ""} { break } }
             w       { tui-word-occurrences $fpath $rows $cols
                       puts -nonewline "\033\[2J\033\[H"; flush stdout }
@@ -4478,7 +4556,7 @@ proc tui-analyse-dialog {fpath rows cols} {
     }
 }
 
-proc tui-repetitions-dialog {fpath rows cols} {
+proc tui-repetitions-dialog {fpath rows cols {curline 0}} {
     lassign [find-repetitions $fpath] level1 level2
 
     # Each entry: {text inv jumpline} - jumpline is the target line number
@@ -4515,11 +4593,21 @@ proc tui-repetitions-dialog {fpath rows cols} {
     set _total  [llength $all_lines]
     set _scroll 0
 
-    # first selectable (jumpable) row, if any
+    # Selectable (jumpable) row nearest the editor's current line, if known
+    # (falls back to the first selectable row otherwise) - so the dialog
+    # opens already showing where the user is writing.
     set _cur -1
+    set _bestdiff ""
     for {set _i 0} {$_i < $_total} {incr _i} {
-        if {[lindex [lindex $all_lines $_i] 2] ne ""} { set _cur $_i; break }
+        set _jl [lindex [lindex $all_lines $_i] 2]
+        if {$_jl eq ""} continue
+        if {$_cur < 0} { set _cur $_i }
+        if {$curline > 0} {
+            set _diff [expr {abs($_jl - $curline)}]
+            if {$_bestdiff eq "" || $_diff < $_bestdiff} { set _bestdiff $_diff; set _cur $_i }
+        }
     }
+    if {$_cur >= 0} { set _scroll [expr {max(0, $_cur - $_usable / 2)}] }
 
     puts -nonewline "\033\[2J\033\[H"; flush stdout
 
@@ -4883,6 +4971,10 @@ if {!$::no_gui} {
 
     proc toc-panel-update-margin {on} {
         if {$::split_mode} return
+        # In limit-width mode .ed.t has no padx-based margin to shrink at all
+        # (fixed character column, packed without -fill x) - it re-centers on
+        # its own in whatever horizontal space the panel leaves, for free.
+        if {[ed-limit-width-cols] ne ""} return
         set mw [expr {$::cfg_margin_width * ($::typewriter_mode && $::cfg_hemingway_mode ? 2 : 1)}]
         set padx_out [expr {$mw - $mw / 3}]
         if {$on} {
@@ -5176,9 +5268,7 @@ if {!$::no_gui} {
         if {$::split_ln_was_on && [winfo exists .ed.ln]} {
             pack .ed.ln -side left  -fill y
         }
-        pack .ed.t -fill both -expand 1 \
-            -padx [expr {$::cfg_margin_width - $::cfg_margin_width/3}] \
-            -pady [expr {$::cfg_margin_height - $::cfg_margin_height/3}]
+        ed-apply-main-width .ed.t
         .ed.t see insert
         set ::split_mode 0
         focus .ed.t
@@ -5386,6 +5476,18 @@ proc profile-config-update-profile {w} {
     }
     $w.tab_profile.fmarginh.spin set $cur_mh
 
+    set cur_lwe $::cfg_limit_width_enabled
+    if {[dict exists $::cfg_profiles $profile limit_width_enabled]} {
+        set cur_lwe [string is true [dict get $::cfg_profiles $profile limit_width_enabled]]
+    }
+    set ::profile_config_limit_width $cur_lwe
+
+    set cur_lw $::cfg_limit_width
+    if {[dict exists $::cfg_profiles $profile limit_width]} {
+        set cur_lw [dict get $::cfg_profiles $profile limit_width]
+    }
+    $w.tab_profile.flimitw.spin set $cur_lw
+
     set cur_goal $::cfg_word_goal
     if {[dict exists $::cfg_profiles $profile word_goal]} {
         set cur_goal [dict get $::cfg_profiles $profile word_goal]
@@ -5589,6 +5691,21 @@ proc profile-config-dialog {} {
     spinbox $w.tab_profile.fmarginh.spin -from 0 -to 200 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
     pack $w.tab_profile.fmarginh.lbl -side left
     pack $w.tab_profile.fmarginh.spin -side left -padx {8 0}
+
+    # Limit text width row (alternative to margins: fixed character column,
+    # centered, instead of a fixed-size margin - see ed-apply-main-width in
+    # src/gui.tcl). The checkbox and spinbox live in the same row since the
+    # spinbox is meaningless without the checkbox enabled.
+    frame $w.tab_profile.flimitw -bg $::bg
+    pack $w.tab_profile.flimitw -fill x -padx 12 -pady 4
+    label $w.tab_profile.flimitw.lbl -text [t profile_config_limit_width] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
+    checkbutton $w.tab_profile.flimitw.check -variable profile_config_limit_width -font $::font_sm -bg $::bg -fg $::fg \
+        -selectcolor $::bg_sel -activebackground $::bg -activeforeground $::fg \
+        -borderwidth 1 -relief raised -highlightthickness 1 -highlightbackground $::fg_bar
+    spinbox $w.tab_profile.flimitw.spin -from 20 -to 300 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
+    pack $w.tab_profile.flimitw.lbl -side left
+    pack $w.tab_profile.flimitw.check -side left -padx {8 8}
+    pack $w.tab_profile.flimitw.spin -side left
 
     # Word goal row
     frame $w.tab_profile.fwordgoal -bg $::bg
@@ -6120,6 +6237,8 @@ proc profile-config-dialog {} {
             set size [.profile_config.tab_fonts.fsize.spin get]
             set mw [.profile_config.tab_profile.fmarginw.spin get]
             set mh [.profile_config.tab_profile.fmarginh.spin get]
+            set limit_width_en  $::profile_config_limit_width
+            set limit_width_val [.profile_config.tab_profile.flimitw.spin get]
             set goal [.profile_config.tab_profile.fwordgoal.spin get]
             set dark $::profile_config_dark_mode
             set line_spacing [.profile_config.tab_profile.flinespace.spin get]
@@ -6165,17 +6284,39 @@ proc profile-config-dialog {} {
             set strike_m  [.profile_config.tab_display.markup_sec.fsm.entry get]
             set md_heads  $::profile_config_markdown_support
 
-            if {$font eq "" || $size eq "" || $mw eq "" || $mh eq ""} return
+            if {$font eq "" || $size eq "" || $mw eq "" || $mh eq "" || $limit_width_val eq ""} return
 
             dict set ::cfg_profiles $profile font_family $font
             dict set ::cfg_profiles $profile font_size $size
             dict set ::cfg_profiles $profile margin_width $mw
             dict set ::cfg_profiles $profile margin_height $mh
+            dict set ::cfg_profiles $profile limit_width_enabled $limit_width_en
+            dict set ::cfg_profiles $profile limit_width $limit_width_val
+            # TUI has no concept of profiles (never calls profile-apply), so it
+            # relies entirely on the top-level limit_width_enabled/limit_width
+            # keys ini-save writes below, from the live ::cfg_limit_width_*
+            # globals - which profile-apply would otherwise only update
+            # *after* ini-save runs (a few lines down), and only when
+            # is_current_profile. Set them here instead, directly, whenever
+            # this is the profile about to become the default/active one, so
+            # the freshly-typed value (not last session's) is what TUI picks
+            # up on its next launch.
+            if {$profile eq $def_prof} {
+                set ::cfg_limit_width_enabled $limit_width_en
+                set ::cfg_limit_width         $limit_width_val
+            }
             dict set ::cfg_profiles $profile word_goal $goal
             dict set ::cfg_profiles $profile dark_mode $dark
             dict set ::cfg_profiles $profile line_spacing $line_spacing
             dict set ::cfg_profiles $profile bar_height $bar_height
             dict set ::cfg_profiles $profile line_numbers $line_numbers
+            # Same staleness gap as limit_width above, same fix: line_numbers
+            # is also read directly by the TUI (no profile concept there), so
+            # the global needs to be current *before* ini-save writes the
+            # top-level line_numbers key a few lines down - profile-apply
+            # alone (later in this handler) would leave that key one Apply
+            # click behind whenever it changes.
+            if {$profile eq $def_prof} { set ::cfg_line_numbers $line_numbers }
             dict set ::cfg_profiles $profile block_cursor_gui $block_cursor
             dict set ::cfg_profiles $profile blink_cursor $blink_cursor
 
@@ -6241,16 +6382,22 @@ proc profile-config-dialog {} {
                 set f [list $::cfg_font_family $::cfg_font_size]
                 set ::font $f
                 catch {.br.mid.lst configure -font $f}
-                if {[info exists ::editor_open]} {
+                if {[winfo exists .ed.t]} {
                     catch {.ed.t configure -font $f}
                     foreach side {l r} {
                         catch {.ed.pw.${side}.t configure -font $f}
                     }
                     .ed.t tag configure heading -font [list $::cfg_font_family $::cfg_font_size bold]
                     apply-line-spacing
+                    # Not gated on font/margin having actually changed - cheap,
+                    # and re-packing .ed.t with its own current settings is a
+                    # no-op if nothing did. Guarded on !split_mode: .ed.t is
+                    # unpacked (replaced by .ed.pw) during split view, and
+                    # re-packing it here would make it reappear on top.
+                    if {!$::split_mode} { ed-apply-main-width .ed.t }
                 }
             }
-            if {[info exists ::editor_open]} {
+            if {[winfo exists .ed.t]} {
                 # Reschedule so a changed autosave_interval takes effect right
                 # away instead of waiting out whatever was left of the old one.
                 autosave-stop
@@ -7617,6 +7764,45 @@ bind .br.mid.lst <Button-1> {
     break
 }
 
+# --- text column width: fixed margins vs. fixed character count --------------
+# Two mutually exclusive ways to control how wide .ed.t's text area is:
+#   - margin mode (default): cfg_margin_width/height pad the text area, which
+#     otherwise stretches to fill the window.
+#   - limit-width mode (cfg_limit_width_enabled): the text area instead gets a
+#     fixed character count (cfg_limit_width, default 82) via the Text
+#     widget's own -width, packed without -fill x so pack's default center
+#     anchor centers the fixed-width column in whatever horizontal space is
+#     left - empty space grows on both sides instead of a fixed-size margin.
+#     cfg_margin_width still sizes the small internal padx (breathing room
+#     inside the column, doesn't affect the column's own character count -
+#     Tk's Text -width is a content/wrap measurement, padding is added on
+#     top of it); vertical spacing (cfg_margin_height) is untouched either way.
+# Only used for the single (non-split) editor: split panes and the WS2 pane
+# are already sized by the panedwindow sash, not by their own -width (see
+# split-pane-padding in src/gui-split.tcl), so a fixed character count isn't
+# meaningful there - they keep using margin-based padding unconditionally.
+proc ed-limit-width-cols {} {
+    if {!$::cfg_limit_width_enabled} { return "" }
+    set n $::cfg_limit_width
+    if {![string is integer -strict $n] || $n < 10} { set n 82 }
+    return $n
+}
+
+proc ed-apply-main-width {t} {
+    set cols    [ed-limit-width-cols]
+    set _px_in  [expr {$::cfg_margin_width/3}]
+    set _py_in  [expr {$::cfg_margin_height/3}]
+    set _py_out [expr {$::cfg_margin_height - $_py_in}]
+    if {$cols ne ""} {
+        catch { $t configure -width $cols -padx $_px_in -pady $_py_in }
+        catch { pack $t -fill y -expand 1 -padx 0 -pady $_py_out }
+    } else {
+        catch { $t configure -width 0 -padx $_px_in -pady $_py_in }
+        catch { pack $t -fill both -expand 1 \
+            -padx [expr {$::cfg_margin_width - $_px_in}] -pady $_py_out }
+    }
+}
+
 # --- editor frame -------------------------------------------------------------
 frame .ed -bg $bg2
 
@@ -7637,8 +7823,6 @@ text .ed.t \
     -insertwidth [expr {$::cfg_block_cursor_gui ? 0 : 2}] \
     -insertofftime [expr {$::cfg_block_cursor_gui ? 0 : ($::cfg_blink_cursor ? 300 : 0)}] \
     -borderwidth 0 -highlightthickness 0 \
-    -padx [expr {$::cfg_margin_width/3}] \
-    -pady [expr {$::cfg_margin_height/3}] \
     -undo 1
 
 scrollbar .ed.sb -orient vertical -command {.ed.t yview} \
@@ -7727,9 +7911,7 @@ if {$::cfg_line_numbers} {
         -cursor arrow
     pack .ed.ln -side left -fill y
 }
-pack .ed.t -fill both -expand 1 \
-    -padx [expr {$::cfg_margin_width - $::cfg_margin_width/3}] \
-    -pady [expr {$::cfg_margin_height - $::cfg_margin_height/3}]
+ed-apply-main-width .ed.t
 after idle cursor-setup
 
 # --- search bar (hidden until Ctrl+F) ----------------------------------------
@@ -7887,6 +8069,9 @@ proc ed-status {} {
         if {$::wc_after_id ne ""} { after cancel $::wc_after_id }
         set ::wc_after_id [after 400 wc-flush]
     }
+    if {$::toc_panel_open && [info procs toc-panel-select-near-cursor] ne ""} {
+        toc-panel-select-near-cursor
+    }
     cursor-update
     if {!$::status_update_pending} {
         set ::status_update_pending 1
@@ -7929,9 +8114,77 @@ if {[status-zone-of clock] ne ""} { clock-tick }
 set ::cursor_blink_id         ""
 set ::cursor_blink_visible    1
 set ::cursor_overlay_after_id ""
+set ::cursor_click_time  0
+set ::cursor_click_pos   ""
+set ::cursor_click_count 0
 
 proc cursor-cell-width {} {
     return [font measure [.ed.t cget -font] "0"]
+}
+
+# Two earlier approaches tried to keep clicks OFF the overlay (forward the
+# event to .ed.t; hide on <Enter>; pre-emptively hide whenever the live
+# pointer position matched the cell) - all three are races against Tk/X event
+# ordering (observed as "sometimes need several clicks", and, for the
+# pointer-position variant, the cursor going invisible whenever the mouse
+# happened to sit still on it with nothing left to redraw it). None of that
+# is needed: the overlay's position is *by definition* wherever `insert`
+# currently is, so a click landing on it can be handled directly, with no
+# coordinate math and no dependency on which window X delivered the event to.
+#
+# `cursor-click-count-update` does its own double/triple-click counting
+# (`::cursor_click_time`/`_pos`/`_count`, mirroring what Tk's Text bindings do
+# internally but independent of Tk's own *per-window* counter, which is what
+# broke when the click landed on a different window than the previous one).
+# It is called from BOTH a real click on .ed.t (`<ButtonRelease-1>` below)
+# and a click on the overlay (`cursor-overlay-click`), so the two contribute
+# to one continuous count: the overlay only ever occupies the exact cell the
+# *previous* click just moved `insert` to, so the realistic sequence for an
+# actual double-click is "click 1 real on .ed.t, click 2 lands on the
+# overlay" - if only overlay clicks incremented the counter, that first real
+# click would never count as click #1 and word-select would need three
+# clicks instead of two (off-by-one, caught by an isolated Xvfb/send test:
+# double-click landed on the overlay selected nothing, triple selected a
+# word instead of a line).
+proc cursor-click-count-update {pos} {
+    set now [clock milliseconds]
+    if {$::cursor_click_pos ne "" && [.ed.t compare $pos == $::cursor_click_pos] \
+            && ($now - $::cursor_click_time) < 500} {
+        incr ::cursor_click_count
+        if {$::cursor_click_count > 3} { set ::cursor_click_count 1 }
+    } else {
+        set ::cursor_click_count 1
+    }
+    set ::cursor_click_time $now
+    set ::cursor_click_pos  $pos
+    return $::cursor_click_count
+}
+
+# Selection is only ever applied here (for a click landing on the overlay) -
+# a real click on .ed.t keeps using Tk's own native single/double/triple-click
+# handling untouched; cursor-click-count-update is just fed from both places
+# so the shared counter reflects the whole sequence either way.
+proc cursor-overlay-click {} {
+    set pos [.ed.t index insert]
+    set count [cursor-click-count-update $pos]
+    focus .ed.t
+    switch -- $count {
+        1 {
+            .ed.t mark set insert $pos
+            .ed.t tag remove sel 1.0 end
+        }
+        2 {
+            .ed.t tag remove sel 1.0 end
+            .ed.t tag add sel "$pos wordstart" "$pos wordend"
+            .ed.t mark set insert "$pos wordstart"
+        }
+        default {
+            .ed.t tag remove sel 1.0 end
+            .ed.t tag add sel "$pos linestart" "$pos lineend +1c"
+            .ed.t mark set insert "$pos linestart"
+        }
+    }
+    ed-status
 }
 
 proc cursor-place {} {
@@ -7967,6 +8220,7 @@ proc cursor-place {} {
     if {![winfo exists .ed.t.cur]} {
         label .ed.t.cur -bd 0 -padx 0 -pady 0 -highlightthickness 0 \
             -takefocus 0 -anchor w
+        bind .ed.t.cur <Button-1> { cursor-overlay-click; break }
     }
     .ed.t.cur configure -font [.ed.t cget -font] -bg $::fg -fg $::bg -text $ch
     place .ed.t.cur -in .ed.t -bordermode ignore \
@@ -8030,7 +8284,22 @@ proc cursor-setup {} {
 }
 
 bind .ed.t <KeyRelease>    { ed-status }
-bind .ed.t <ButtonRelease> { ed-status }
+bind .ed.t <ButtonRelease> {
+    ed-status
+    # Feeds cursor-overlay-click's double/triple-click counter: a real click
+    # lands here (the overlay only ever covers the single cell the cursor is
+    # already at), so it must count towards the same sequence - otherwise the
+    # *next* click, which typically lands on the overlay, would wrongly be
+    # counted as click #1 of a new sequence instead of #2 of this one. Must
+    # be %b == 1 and appended to *this* <ButtonRelease> binding rather than a
+    # separate <ButtonRelease-1> one: Tk fires only the single most specific
+    # matching pattern per tag/event, so a distinct <ButtonRelease-1> binding
+    # would have silently pre-empted this <ButtonRelease> one (which is what
+    # calls ed-status / shows the block cursor) for every button-1 release -
+    # observed as the block cursor never appearing on click, only on
+    # keyboard movement (<KeyRelease> is a separate tag, unaffected).
+    if {%b == 1} { cursor-click-count-update [.ed.t index insert] }
+}
 bind .ed.t <<Modified>> {
     if {[.ed.t edit modified]} { set ::dirty 1; .ed.t edit modified false }
     ed-status
@@ -9433,15 +9702,16 @@ proc help-dialog {} {
         set txt [.ed.t get 1.0 end-1c]
         set wc    [llength [regexp -all -inline {\S+} $txt]]
         set chars [string length $txt]
+        set wc_nc [words-no-comments $txt]
         set today_wc [daily-today $wc]
-        set file_entries [list "Words" $wc "Chars" $chars]
+        set file_entries [list "Words" $wc "Words (no comments)" $wc_nc "Chars" $chars]
         if {$::cfg_word_goal > 0} {
             lappend file_entries "Today" "+$today_wc / $::cfg_word_goal"
         } else {
             lappend file_entries "Today" "+$today_wc"
         }
         lappend sections [t help_file_info] $file_entries
-        incr height 5
+        incr height 6
     }
     lappend sections \
         [t help_editor_sect] [list \
@@ -9523,6 +9793,8 @@ proc help-dialog {} {
     bind $w.t <KeyPress-q> "[list after idle [list destroy $w]]; break"
     bind $w.t <Control-h>  "[list after idle [list destroy $w]]; break"
     bind $w   <Control-h>  [list after idle [list destroy $w]]
+    bind $w.t <Escape>     "[list after idle [list destroy $w]]; break"
+    bind $w   <Escape>     [list after idle [list destroy $w]]
     focus $w.t
 }
 
@@ -9574,8 +9846,15 @@ proc typewriter-toggle {} {
         set _mh [expr {$::cfg_margin_height * ($::typewriter_mode ? 2 : 1)}]
         set _sp [expr {$::cfg_split_shrink_margin ? max(1,$::cfg_margin_width/2) : $::cfg_margin_width}]
         set _sp [expr {$_sp * ($::typewriter_mode ? 2 : 1)}]
-        catch { .ed.t configure -padx [expr {$_mw/3}] -pady [expr {$_mh/3}] }
-        catch { pack configure .ed.t -padx [expr {$_mw - $_mw/3}] -pady [expr {$_mh - $_mh/3}] }
+        if {[ed-limit-width-cols] eq ""} {
+            catch { .ed.t configure -padx [expr {$_mw/3}] -pady [expr {$_mh/3}] }
+            catch { pack configure .ed.t -padx [expr {$_mw - $_mw/3}] -pady [expr {$_mh - $_mh/3}] }
+        } else {
+            # Fixed-width column stays fixed regardless of typewriter mode -
+            # only the vertical breathing room doubles, like margin mode does.
+            catch { .ed.t configure -pady [expr {$_mh/3}] }
+            catch { pack configure .ed.t -pady [expr {$_mh - $_mh/3}] }
+        }
         if {$::toc_panel_open} { toc-panel-update-margin 1 }
         foreach side {l r} {
             set _sp_in [expr {$_sp/3}]; set _sp_out [expr {$_sp - $_sp/3}]
@@ -9720,13 +9999,10 @@ proc ini-reload {} {
         ? [list $::cfg_bar_font_family [expr {-max(6, $::cfg_bar_height - 2*$_bpad)}]] \
         : [list $::cfg_bar_font_family 10]}]
     catch { .ed.t configure -font $f \
-        -padx [expr {$::cfg_margin_width/3}] -pady [expr {$::cfg_margin_height/3}] \
         -blockcursor 0 \
         -insertwidth [expr {$::cfg_block_cursor_gui ? 0 : 2}] \
         -insertofftime [expr {$::cfg_block_cursor_gui ? 0 : ($::cfg_blink_cursor ? 300 : 0)}] }
-    catch { pack configure .ed.t \
-        -padx [expr {$::cfg_margin_width - $::cfg_margin_width/3}] \
-        -pady [expr {$::cfg_margin_height - $::cfg_margin_height/3}] }
+    ed-apply-main-width .ed.t
     if {[info exists ::toc_panel_open] && $::toc_panel_open} { toc-panel-update-margin 1 }
     catch { .ed.t tag configure heading -font [list $::cfg_font_family $::cfg_font_size bold] }
     foreach side {l r} {
@@ -10034,7 +10310,7 @@ proc tui-help {row text cols {zone left}} {
     tui-attr off
 }
 
-proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1}} {
+proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1} {wc_nc -1}} {
     set lbl_save   $::cfg_lbl_save;   set lbl_close  $::cfg_lbl_close
     set lbl_undo   $::cfg_lbl_undo;   set lbl_selall $::cfg_lbl_sel_all
     set lbl_sticky $::cfg_lbl_sticky; set lbl_copy   $::cfg_lbl_copy
@@ -10071,7 +10347,11 @@ proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1}} {
         set _goal_str [expr {$::cfg_word_goal > 0 ? " / $::cfg_word_goal" : ""}]
         lappend lines \
             [list "  [t help_file_info]" 1] \
-            [list [format "  [t help_words_chars]" $wc $cc] 0] \
+            [list [format "  [t help_words_chars]" $wc $cc] 0]
+        if {$wc_nc >= 0} {
+            lappend lines [list [format "  [t help_words_no_comments]" $wc_nc] 0]
+        }
+        lappend lines \
             [list "  [t br_stats_today]: +${_today_wc}${_goal_str}" 0] \
             [list "" 0]
     }
@@ -10135,7 +10415,7 @@ proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1}} {
         tui-bar [expr {$rows-1}] $hint "" $cols
         flush stdout
         set key [tui-getch]
-        if {$key eq "q" || $key eq $::cfg_tui_help} break
+        if {$key eq "q" || $key eq $::cfg_tui_help || $key eq "ESC"} break
         if {$key eq "UP"   && $scroll > 0}            { incr scroll -1 }
         if {$key eq "DOWN" && $scroll < $max_scroll}  { incr scroll  1 }
     }
@@ -11192,8 +11472,28 @@ proc tui-editor {filepath {init_state {}}} {
         set roff  [expr {$::cfg_console_margin_rows * $_hm}]
         set marg  [expr {$::cfg_console_margin_cols * $_hm}]
         set ln_w  [expr {$::cfg_line_numbers ? [string length [llength $lines]] + 2 : 0}]
-        set coff  [expr {$marg + $ln_w}]
-        set tw    [expr {max(1, $cols - $coff - $marg - 1)}]   ;# -1 for scroll indicator
+        # limit_width mode (GUI equivalent: ed-apply-main-width, CLAUDE.editor.md):
+        # fixed character column instead of margin-based width, centered in
+        # whatever horizontal space remains after the line-number gutter.
+        # lmarg (left margin before line numbers/text) replaces marg for this
+        # row only - unlike marg, it is not mirrored on the right (there is no
+        # separate "right margin" var; the row-fill below computes whatever's
+        # left directly from coff instead of algebraically re-deriving it from
+        # marg, so it doesn't matter that lmarg and the implied right gap
+        # differ). Split view is excluded, same as the GUI: pane width is
+        # already fixed by the split itself, not by margins.
+        if {$::cfg_limit_width_enabled && !$split} {
+            set _lwn [expr {([string is integer -strict $::cfg_limit_width] \
+                              && $::cfg_limit_width >= 10) ? $::cfg_limit_width : 82}]
+            set _avail [expr {max(1, $cols - $ln_w - 1)}]   ;# -1 for scroll indicator
+            set tw     [expr {max(1, min($_lwn, $_avail))}]
+            set lmarg  [expr {max(0, ($_avail - $tw) / 2)}]
+            set coff   [expr {$lmarg + $ln_w}]
+        } else {
+            set lmarg $marg
+            set coff  [expr {$marg + $ln_w}]
+            set tw    [expr {max(1, $cols - $coff - $marg - 1)}]   ;# -1 for scroll indicator
+        }
         set _hm_bar [expr {$::typewriter_mode && $::cfg_hemingway_mode}]
         set th    [expr {max(1, $rows - ($::typewriter_mode && $::cfg_hemingway_mode ? 0 : 2) - 2*$roff)}]
         if {$split} {
@@ -11299,7 +11599,7 @@ proc tui-editor {filepath {init_state {}}} {
             # left margin + line number - written inline from col 0 (no tui-move within line)
             if {$ln_w > 0 && $scol == 0} {
                 tui-attr dim
-                puts -nonewline "[string repeat { } $marg][format "%[expr {$ln_w-1}]d " $li]"
+                puts -nonewline "[string repeat { } $lmarg][format "%[expr {$ln_w-1}]d " $li]"
                 tui-attr off
             } else {
                 puts -nonewline [string repeat { } $coff]
@@ -11347,9 +11647,16 @@ proc tui-editor {filepath {init_state {}}} {
                 }
                 tui-render-inline-seg $seg $scol $_spans $sf $st
             }
-            # right padding - fill to end of line with spaces (no \033[K)
+            # right padding - fill to end of line with spaces (no \033[K).
+            # Computed directly from coff/cols (or half, in split view) rather
+            # than algebraically re-deriving it from tw+marg (tw - seg_len +
+            # marg + ...), which only cancels back out to the right amount
+            # when tw itself was computed as cols - coff - marg - ... - true
+            # in margin mode, but not in limit_width mode, where tw and coff
+            # follow a different formula (see the layout section above).
             tui-attr off
-            puts -nonewline [string repeat { } [expr {$tw - $seg_len + $marg + ($split ? 0 : 1)}]]
+            set _rowlim [expr {$split ? $half : $cols}]
+            puts -nonewline [string repeat { } [expr {$_rowlim - $coff - $seg_len - ($split ? 0 : 1)}]]
         }
 
         # -- scroll indicator --------------------------------------------------
@@ -11834,7 +12141,7 @@ proc tui-editor {filepath {init_state {}}} {
                         if {[info procs tui-analyse-dialog] ne ""} {
                             set _ap $filepath
                             if {$_ap eq ""} { set _ap [scratch-tmpfile [join $lines "\n"]] }
-                            tui-analyse-dialog $_ap $rows $cols
+                            tui-analyse-dialog $_ap $rows $cols $cy
                             if {$filepath eq ""} { catch {file delete $_ap} }
                             if {$::tui_rep_jump ne ""} {
                                 set cy [expr {min($::tui_rep_jump, [llength $lines])}]; set cx 0
@@ -12106,7 +12413,7 @@ proc tui-editor {filepath {init_state {}}} {
                         set _sel_wc [llength [regexp -all -inline {\S+} $_stxt]]
                         set _sel_cc [string length $_stxt]
                     }
-                    tui-help-dialog $rows $cols $wc_cached $cc_cached $_sel_wc $_sel_cc
+                    tui-help-dialog $rows $cols $wc_cached $cc_cached $_sel_wc $_sel_cc [words-no-comments [join $lines "\n"]]
                     puts -nonewline "\033\[2J\033\[H"; flush stdout
                     set wrap_dirty 1
                     set clear_sel 0

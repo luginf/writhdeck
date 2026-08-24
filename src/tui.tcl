@@ -249,7 +249,7 @@ proc tui-help {row text cols {zone left}} {
     tui-attr off
 }
 
-proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1}} {
+proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1} {wc_nc -1}} {
     set lbl_save   $::cfg_lbl_save;   set lbl_close  $::cfg_lbl_close
     set lbl_undo   $::cfg_lbl_undo;   set lbl_selall $::cfg_lbl_sel_all
     set lbl_sticky $::cfg_lbl_sticky; set lbl_copy   $::cfg_lbl_copy
@@ -286,7 +286,11 @@ proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1}} {
         set _goal_str [expr {$::cfg_word_goal > 0 ? " / $::cfg_word_goal" : ""}]
         lappend lines \
             [list "  [t help_file_info]" 1] \
-            [list [format "  [t help_words_chars]" $wc $cc] 0] \
+            [list [format "  [t help_words_chars]" $wc $cc] 0]
+        if {$wc_nc >= 0} {
+            lappend lines [list [format "  [t help_words_no_comments]" $wc_nc] 0]
+        }
+        lappend lines \
             [list "  [t br_stats_today]: +${_today_wc}${_goal_str}" 0] \
             [list "" 0]
     }
@@ -350,7 +354,7 @@ proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1}} {
         tui-bar [expr {$rows-1}] $hint "" $cols
         flush stdout
         set key [tui-getch]
-        if {$key eq "q" || $key eq $::cfg_tui_help} break
+        if {$key eq "q" || $key eq $::cfg_tui_help || $key eq "ESC"} break
         if {$key eq "UP"   && $scroll > 0}            { incr scroll -1 }
         if {$key eq "DOWN" && $scroll < $max_scroll}  { incr scroll  1 }
     }
@@ -1436,8 +1440,28 @@ proc tui-editor {filepath {init_state {}}} {
         set roff  [expr {$::cfg_console_margin_rows * $_hm}]
         set marg  [expr {$::cfg_console_margin_cols * $_hm}]
         set ln_w  [expr {$::cfg_line_numbers ? [string length [llength $lines]] + 2 : 0}]
-        set coff  [expr {$marg + $ln_w}]
-        set tw    [expr {max(1, $cols - $coff - $marg - 1)}]   ;# -1 for scroll indicator
+        # limit_width mode (GUI equivalent: ed-apply-main-width, CLAUDE.editor.md):
+        # fixed character column instead of margin-based width, centered in
+        # whatever horizontal space remains after the line-number gutter.
+        # lmarg (left margin before line numbers/text) replaces marg for this
+        # row only - unlike marg, it is not mirrored on the right (there is no
+        # separate "right margin" var; the row-fill below computes whatever's
+        # left directly from coff instead of algebraically re-deriving it from
+        # marg, so it doesn't matter that lmarg and the implied right gap
+        # differ). Split view is excluded, same as the GUI: pane width is
+        # already fixed by the split itself, not by margins.
+        if {$::cfg_limit_width_enabled && !$split} {
+            set _lwn [expr {([string is integer -strict $::cfg_limit_width] \
+                              && $::cfg_limit_width >= 10) ? $::cfg_limit_width : 82}]
+            set _avail [expr {max(1, $cols - $ln_w - 1)}]   ;# -1 for scroll indicator
+            set tw     [expr {max(1, min($_lwn, $_avail))}]
+            set lmarg  [expr {max(0, ($_avail - $tw) / 2)}]
+            set coff   [expr {$lmarg + $ln_w}]
+        } else {
+            set lmarg $marg
+            set coff  [expr {$marg + $ln_w}]
+            set tw    [expr {max(1, $cols - $coff - $marg - 1)}]   ;# -1 for scroll indicator
+        }
         set _hm_bar [expr {$::typewriter_mode && $::cfg_hemingway_mode}]
         set th    [expr {max(1, $rows - ($::typewriter_mode && $::cfg_hemingway_mode ? 0 : 2) - 2*$roff)}]
         if {$split} {
@@ -1543,7 +1567,7 @@ proc tui-editor {filepath {init_state {}}} {
             # left margin + line number - written inline from col 0 (no tui-move within line)
             if {$ln_w > 0 && $scol == 0} {
                 tui-attr dim
-                puts -nonewline "[string repeat { } $marg][format "%[expr {$ln_w-1}]d " $li]"
+                puts -nonewline "[string repeat { } $lmarg][format "%[expr {$ln_w-1}]d " $li]"
                 tui-attr off
             } else {
                 puts -nonewline [string repeat { } $coff]
@@ -1591,9 +1615,16 @@ proc tui-editor {filepath {init_state {}}} {
                 }
                 tui-render-inline-seg $seg $scol $_spans $sf $st
             }
-            # right padding - fill to end of line with spaces (no \033[K)
+            # right padding - fill to end of line with spaces (no \033[K).
+            # Computed directly from coff/cols (or half, in split view) rather
+            # than algebraically re-deriving it from tw+marg (tw - seg_len +
+            # marg + ...), which only cancels back out to the right amount
+            # when tw itself was computed as cols - coff - marg - ... - true
+            # in margin mode, but not in limit_width mode, where tw and coff
+            # follow a different formula (see the layout section above).
             tui-attr off
-            puts -nonewline [string repeat { } [expr {$tw - $seg_len + $marg + ($split ? 0 : 1)}]]
+            set _rowlim [expr {$split ? $half : $cols}]
+            puts -nonewline [string repeat { } [expr {$_rowlim - $coff - $seg_len - ($split ? 0 : 1)}]]
         }
 
         # -- scroll indicator --------------------------------------------------
@@ -2083,7 +2114,7 @@ proc tui-editor {filepath {init_state {}}} {
                         if {[info procs tui-analyse-dialog] ne ""} {
                             set _ap $filepath
                             if {$_ap eq ""} { set _ap [scratch-tmpfile [join $lines "\n"]] }
-                            tui-analyse-dialog $_ap $rows $cols
+                            tui-analyse-dialog $_ap $rows $cols $cy
                             if {$filepath eq ""} { catch {file delete $_ap} }
                             if {$::tui_rep_jump ne ""} {
                                 set cy [expr {min($::tui_rep_jump, [llength $lines])}]; set cx 0
@@ -2355,7 +2386,7 @@ proc tui-editor {filepath {init_state {}}} {
                         set _sel_wc [llength [regexp -all -inline {\S+} $_stxt]]
                         set _sel_cc [string length $_stxt]
                     }
-                    tui-help-dialog $rows $cols $wc_cached $cc_cached $_sel_wc $_sel_cc
+                    tui-help-dialog $rows $cols $wc_cached $cc_cached $_sel_wc $_sel_cc [words-no-comments [join $lines "\n"]]
                     puts -nonewline "\033\[2J\033\[H"; flush stdout
                     set wrap_dirty 1
                     set clear_sel 0

@@ -107,6 +107,21 @@ proc parse-comment {line} {
     return [regexp -- $::cached_comment_re $line]
 }
 
+# Word count of $content, skipping every line that starts with the comment
+# marker (::cfg_comment_marker, "%" by default). Used for the "words, no
+# comments" stat in help-dialog / tui-help-dialog.
+proc words-no-comments {content} {
+    if {$::cached_comment_re eq ""} {
+        return [llength [regexp -all -inline {\S+} $content]]
+    }
+    set n 0
+    foreach line [split $content "\n"] {
+        if {[parse-comment $line]} continue
+        incr n [llength [regexp -all -inline {\S+} $line]]
+    }
+    return $n
+}
+
 # A list item line: begins (after optional leading whitespace) with a bullet
 # followed by whitespace (e.g. "- item"). "-" is always recognised; "*" only
 # when Markdown support is enabled. Highlighted whole-line in the markup
