@@ -466,14 +466,31 @@ set ::cfg_timer_alert      1
 set ::cfg_chrono_show      1
 set ::cfg_timer_type       "countdown"
 # TUI colors - enabled = 1 by default
+# Renamed 2026-09-09: tui_col_* -> tui_color_* ("col" read ambiguously as
+# "column"). ini-load still accepts the old tui_col_* names as a deprecated
+# alias (see the ini-load switch below); ini-save only ever writes tui_color_*.
 set ::cfg_tui_colors       1
 set ::cfg_tui_256colors    0
-set ::cfg_tui_col_heading  "red"
-set ::cfg_tui_col_comment  "bright_black"
-set ::cfg_tui_col_markup   "green"
-set ::cfg_tui_col_bar_fg   "black"
-set ::cfg_tui_col_bar_bg   "yellow"
-set ::cfg_tui_col_sel_bg   ""
+set ::cfg_tui_truecolor    0
+set ::cfg_tui_color_heading  "red"
+set ::cfg_tui_color_comment  "white"
+set ::cfg_tui_color_markup   "green"
+set ::cfg_tui_color_bar_fg   "black"
+set ::cfg_tui_color_bar_bg   "yellow"
+set ::cfg_tui_color_sel_bg   ""
+# Base editor foreground/background - empty by default (use the terminal's own
+# default colors, unchanged from before this setting existed). Only meaningful
+# to set once tui_truecolor is on, to force an exact color regardless of the
+# terminal's theme.
+set ::cfg_tui_color_fg       ""
+set ::cfg_tui_color_bg       ""
+# Light-mode (dark_mode = no) variants - bright_black is often aliased to plain
+# black in light terminal color schemes, making comments blend into normal text
+set ::cfg_tui_color_heading_alt  "red"
+set ::cfg_tui_color_comment_alt  "blue"
+set ::cfg_tui_color_markup_alt   "green"
+set ::cfg_tui_color_fg_alt       ""
+set ::cfg_tui_color_bg_alt       ""
 set ::timer_active         0
 set ::timer_remaining      0
 set ::timer_last_tick      0
@@ -829,12 +846,26 @@ proc ini-load {} {
                 chrono_show      { set ::cfg_chrono_show      [string is true $v] }
                 tui_colors       { set ::cfg_tui_colors       [string is true $v] }
                 tui_256colors    { set ::cfg_tui_256colors    [string is true $v] }
-                tui_col_heading  { set ::cfg_tui_col_heading  $v }
-                tui_col_comment  { set ::cfg_tui_col_comment  $v }
-                tui_col_markup   { set ::cfg_tui_col_markup   $v }
-                tui_col_bar_fg   { set ::cfg_tui_col_bar_fg   $v }
-                tui_col_bar_bg   { set ::cfg_tui_col_bar_bg   $v }
-                tui_col_sel_bg   { set ::cfg_tui_col_sel_bg   $v }
+                tui_truecolor    { set ::cfg_tui_truecolor    [string is true $v] }
+                tui_color_heading  { set ::cfg_tui_color_heading  $v }
+                tui_color_comment  { set ::cfg_tui_color_comment  $v }
+                tui_color_markup   { set ::cfg_tui_color_markup   $v }
+                tui_color_bar_fg   { set ::cfg_tui_color_bar_fg   $v }
+                tui_color_bar_bg   { set ::cfg_tui_color_bar_bg   $v }
+                tui_color_sel_bg   { set ::cfg_tui_color_sel_bg   $v }
+                tui_color_heading_alt { set ::cfg_tui_color_heading_alt $v }
+                tui_color_comment_alt { set ::cfg_tui_color_comment_alt $v }
+                tui_color_markup_alt  { set ::cfg_tui_color_markup_alt  $v }
+                tui_color_fg       { set ::cfg_tui_color_fg       $v }
+                tui_color_bg       { set ::cfg_tui_color_bg       $v }
+                tui_color_fg_alt   { set ::cfg_tui_color_fg_alt   $v }
+                tui_color_bg_alt   { set ::cfg_tui_color_bg_alt   $v }
+                tui_col_heading  { set ::cfg_tui_color_heading  $v }
+                tui_col_comment  { set ::cfg_tui_color_comment  $v }
+                tui_col_markup   { set ::cfg_tui_color_markup   $v }
+                tui_col_bar_fg   { set ::cfg_tui_color_bar_fg   $v }
+                tui_col_bar_bg   { set ::cfg_tui_color_bar_bg   $v }
+                tui_col_sel_bg   { set ::cfg_tui_color_sel_bg   $v }
                 autosave_enabled  { set ::cfg_autosave_enabled  [string is true $v] }
                 autosave_interval { set ::cfg_autosave_interval $v }
             }
@@ -941,24 +972,53 @@ proc ini-save {} {
     puts $fh "%               bright_black bright_red bright_green bright_yellow"
     puts $fh "%               bright_blue bright_magenta bright_cyan bright_white"
     puts $fh "% With tui_256colors = yes: also accepts numeric values 0-255"
+    puts $fh "% With tui_truecolor = yes: also accepts #RRGGBB hex values (exact RGB,"
+    puts $fh "%               bypasses the terminal's own color palette/theme entirely)"
     puts $fh "% Set tui_colors = yes to enable"
     puts $fh "tui_colors      = [expr {$::cfg_tui_colors    ? "yes" : "no"}]"
     puts $fh "% tui_256colors: use ANSI 256-color codes (brights distinct, numeric 0-255 accepted)"
     puts $fh "tui_256colors   = [expr {$::cfg_tui_256colors ? "yes" : "no"}]"
-    puts $fh "tui_col_heading = $::cfg_tui_col_heading"
-    puts $fh "tui_col_comment = $::cfg_tui_col_comment"
-    puts $fh "tui_col_markup  = $::cfg_tui_col_markup"
-    puts $fh "tui_col_bar_fg  = $::cfg_tui_col_bar_fg"
-    puts $fh "tui_col_bar_bg  = $::cfg_tui_col_bar_bg"
-    puts $fh "% tui_col_sel_bg: selection background color (empty = reverse video)"
-    puts $fh "tui_col_sel_bg  = $::cfg_tui_col_sel_bg"
+    puts $fh "% tui_truecolor: use 24-bit RGB (#RRGGBB values) instead of the terminal's"
+    puts $fh "% own 16/256-color palette. Needs a truecolor-capable terminal (most modern"
+    puts $fh "% terminal emulators; NOT the plain Linux console/VT). Overrides tui_256colors"
+    puts $fh "% for any tui_color_* value written as hex - named colors still use the palette."
+    puts $fh "tui_truecolor   = [expr {$::cfg_tui_truecolor ? "yes" : "no"}]"
+    puts $fh "tui_color_heading = $::cfg_tui_color_heading"
+    puts $fh "tui_color_comment = $::cfg_tui_color_comment"
+    puts $fh "tui_color_markup  = $::cfg_tui_color_markup"
+    puts $fh "tui_color_bar_fg  = $::cfg_tui_color_bar_fg"
+    puts $fh "tui_color_bar_bg  = $::cfg_tui_color_bar_bg"
+    puts $fh "% tui_color_sel_bg: selection background color (empty = reverse video)"
+    puts $fh "tui_color_sel_bg  = $::cfg_tui_color_sel_bg"
+    puts $fh "% tui_color_fg/tui_color_bg: base editor text/background color (empty = terminal"
+    puts $fh "% default, unchanged). Forces the console's colors regardless of its own theme"
+    puts $fh "% - only really useful with tui_truecolor = yes for an exact, portable result."
+    puts $fh "tui_color_fg      = $::cfg_tui_color_fg"
+    puts $fh "tui_color_bg      = $::cfg_tui_color_bg"
+    puts $fh "% _alt variants: used instead of the above when dark_mode = no (light mode)."
+    puts $fh "% bright_black often renders the same as plain black in light terminal"
+    puts $fh "% themes, which is why tui_color_comment_alt defaults to blue instead."
+    puts $fh "tui_color_heading_alt = $::cfg_tui_color_heading_alt"
+    puts $fh "tui_color_comment_alt = $::cfg_tui_color_comment_alt"
+    puts $fh "tui_color_markup_alt  = $::cfg_tui_color_markup_alt"
+    puts $fh "tui_color_fg_alt      = $::cfg_tui_color_fg_alt"
+    puts $fh "tui_color_bg_alt      = $::cfg_tui_color_bg_alt"
     puts $fh "% example warm palette for tui_256colors = yes:"
-    puts $fh "%   tui_col_heading = 214   % amber  #ffaf00"
-    puts $fh "%   tui_col_comment = 136   % dark amber  #af8700"
-    puts $fh "%   tui_col_markup  = 172   % orange-brown  #d78700"
-    puts $fh "%   tui_col_bar_fg  = 220   % gold  #ffd700"
-    puts $fh "%   tui_col_bar_bg  = 94    % dark brown  #875f00"
-    puts $fh "%   tui_col_sel_bg  = 52    % dark burgundy  #5f0000"
+    puts $fh "%   tui_color_heading = 214   % amber  #ffaf00"
+    puts $fh "%   tui_color_comment = 136   % dark amber  #af8700"
+    puts $fh "%   tui_color_markup  = 172   % orange-brown  #d78700"
+    puts $fh "%   tui_color_bar_fg  = 220   % gold  #ffd700"
+    puts $fh "%   tui_color_bar_bg  = 94    % dark brown  #875f00"
+    puts $fh "%   tui_color_sel_bg  = 52    % dark burgundy  #5f0000"
+    puts $fh "% same palette for tui_truecolor = yes (exact RGB, same on every terminal):"
+    puts $fh "%   tui_color_heading = #ffaf00"
+    puts $fh "%   tui_color_comment = #af8700"
+    puts $fh "%   tui_color_markup  = #d78700"
+    puts $fh "%   tui_color_bar_fg  = #ffd700"
+    puts $fh "%   tui_color_bar_bg  = #875f00"
+    puts $fh "%   tui_color_sel_bg  = #5f0000"
+    puts $fh "%   tui_color_fg      = #d7c9a7  % warm off-white text"
+    puts $fh "%   tui_color_bg      = #1c1810  % warm near-black background"
     puts $fh ""
     puts $fh "= keys ="
     puts $fh "\[keys\]"
@@ -1357,10 +1417,16 @@ dict set ::i18n en {
     br_toc_bar         "Up/Dn nav  Enter jump  esc cancel"
     br_key_help            "help"
     br_analyse_title       "Structure"
+    br_analyse_menu_title  "Analysis Tools"
     br_analyse_intro       "(intro)"
     br_analyse_empty       "No content to analyse."
     br_analyse_total       "Total: %d words  -  %d sections"
     br_word_occ_title       "Word Occurrences"
+    br_word_occ_empty       "No words to display."
+    br_word_occ_by_count    "By count"
+    br_word_occ_by_alpha    "A-Z"
+    br_word_occ_search      "Search:"
+    br_chapter_occ_title    "Occurrences by Chapter"
     br_repetitions_title    "Repetitions"
     br_repetitions_empty    "No repetitions found."
     br_repetitions_level1   "Repeated words"
@@ -1389,6 +1455,16 @@ dict set ::i18n en {
     autosave_section       "Autosave"
     autosave_enabled       "Autosave:"
     autosave_interval      "Interval (min):"
+    config_tab_theme         "Theme"
+    theme_preset_section     "Presets"
+    theme_preset_apply_hint  "space: apply"
+    theme_master_section     "Master"
+    theme_dark_section       "Dark colors"
+    theme_light_section      "Light colors"
+    theme_hex_prompt         "Hex color (#RRGGBB) or name:"
+    theme_colors_enabled     "Colors enabled"
+    theme_256_enabled        "256-color mode"
+    theme_truecolor_enabled  "Truecolor mode"
 }
 dict set ::i18n fr {
     toc_title          "Table des matières"
@@ -1448,10 +1524,16 @@ dict set ::i18n fr {
     br_toc_bar         "Up/Dn nav  Enter aller  esc annuler"
     br_key_help            "aide"
     br_analyse_title       "Structure"
+    br_analyse_menu_title  "Outils d'analyse"
     br_analyse_intro       "(début)"
     br_analyse_empty       "Aucun contenu à analyser."
     br_analyse_total       "Total : %d mots  -  %d sections"
     br_word_occ_title       "Occurrences de mots"
+    br_word_occ_empty       "Aucun mot à afficher."
+    br_word_occ_by_count    "Par nombre"
+    br_word_occ_by_alpha    "A-Z"
+    br_word_occ_search      "Recherche :"
+    br_chapter_occ_title    "Occurrences par chapitre"
     br_repetitions_title    "Répétitions"
     br_repetitions_empty    "Aucune répétition trouvée."
     br_repetitions_level1   "Mots répétés"
@@ -1480,6 +1562,16 @@ dict set ::i18n fr {
     autosave_section       "Sauvegarde auto"
     autosave_enabled       "Sauvegarde auto :"
     autosave_interval      "Intervalle (min) :"
+    config_tab_theme         "Thème"
+    theme_preset_section     "Thèmes prédéfinis"
+    theme_preset_apply_hint  "espace : appliquer"
+    theme_master_section     "Général"
+    theme_dark_section       "Couleurs sombres"
+    theme_light_section      "Couleurs claires"
+    theme_hex_prompt         "Couleur hexa (#RRGGBB) ou nom :"
+    theme_colors_enabled     "Couleurs activées"
+    theme_256_enabled        "Mode 256 couleurs"
+    theme_truecolor_enabled  "Mode vraies couleurs"
 }
 
 # ===========================================================================
@@ -1973,25 +2065,73 @@ proc merge-singular-plural {counts} {
     return $merged
 }
 
-proc get-word-occurrences {fpath} {
+# Counts word occurrences in a chunk of text, merges singular/plural, and
+# returns a list of {word count} pairs sorted by count descending. Shared by
+# get-word-occurrences (whole file) and get-chapter-occurrences (one chapter
+# at a time).
+proc word-occurrences-count {content} {
     set counts [dict create]
-    if {[catch {
-        set fh [open $fpath r]; chan configure $fh -encoding utf-8
-        set content [read $fh]
-        close $fh
-        set content [analysis-strip-comments $content]
-        foreach word [regexp -all -inline {\w+} [string tolower $content]] {
-            if {[string length $word] > 2} {
-                dict incr counts $word
-            }
+    foreach word [regexp -all -inline {\w+} [string tolower $content]] {
+        if {[string length $word] > 2} {
+            dict incr counts $word
         }
-    }]} {
-        return [list]
     }
     set counts [merge-singular-plural $counts]
     set result {}
     foreach word [lsort -command [list _cmp_word_count $counts] [dict keys $counts]] {
         lappend result [list $word [dict get $counts $word]]
+    }
+    return $result
+}
+
+proc get-word-occurrences {fpath} {
+    if {[catch {
+        set fh [open $fpath r]; chan configure $fh -encoding utf-8
+        set content [read $fh]
+        close $fh
+    }]} {
+        return [list]
+    }
+    return [word-occurrences-count [analysis-strip-comments $content]]
+}
+
+# Splits the file into chapters the same way analyse-structure does (content
+# before the first heading, then one chunk per heading), and runs
+# word-occurrences-count on each chunk's text. Returns a list of
+# {title level word_data} triples, skipping only the leading untitled chunk
+# when it has no words (same rule as analyse-data).
+proc get-chapter-occurrences {fpath} {
+    if {[catch {
+        set fh [open $fpath r]; chan configure $fh -encoding utf-8
+        set content [read $fh]
+        close $fh
+    }]} {
+        return [list]
+    }
+    set content [analysis-strip-comments $content]
+
+    set chapters {}
+    set cur_title ""
+    set cur_level 0
+    set cur_lines {}
+    foreach line [split $content "\n"] {
+        set hl [heading-level $line]
+        if {$hl ne ""} {
+            lappend chapters [list $cur_title $cur_level [join $cur_lines "\n"]]
+            lassign $hl cur_title cur_level
+            set cur_lines {}
+        } else {
+            lappend cur_lines $line
+        }
+    }
+    lappend chapters [list $cur_title $cur_level [join $cur_lines "\n"]]
+
+    set result {}
+    foreach ch $chapters {
+        lassign $ch title level chtext
+        set wd [word-occurrences-count $chtext]
+        if {[llength $wd] == 0 && $title eq ""} continue
+        lappend result [list $title $level $wd]
     }
     return $result
 }
@@ -2041,10 +2181,14 @@ proc find-repetitions {fpath} {
     set occurrences {}
     set index 0
     set line_no 1
+    array set line_rank {}
     foreach line [split $content "\n"] {
         foreach word [regexp -all -inline {\w+} [string tolower $line]] {
             if {[string length $word] > 2 && [lsearch -exact $stop $word] < 0} {
-                lappend occurrences [list $word [repetition-lemma $word] $line_no $index]
+                set rank_key "$line_no,$word"
+                if {![info exists line_rank($rank_key)]} { set line_rank($rank_key) 0 }
+                incr line_rank($rank_key)
+                lappend occurrences [list $word [repetition-lemma $word] $line_no $index $line_rank($rank_key)]
             }
             incr index
         }
@@ -2053,18 +2197,18 @@ proc find-repetitions {fpath} {
 
     set by_lemma [dict create]
     foreach occ $occurrences {
-        lassign $occ word lemma line idx
+        lassign $occ word lemma line idx rank
         dict lappend by_lemma $lemma $occ
     }
     set level1 {}
     foreach lemma [dict keys $by_lemma] {
         set occs [dict get $by_lemma $lemma]
         for {set i 1} {$i < [llength $occs]} {incr i} {
-            lassign [lindex $occs [expr {$i-1}]] word1 lemma1 line1 idx1
-            lassign [lindex $occs $i]              word2 lemma2 line2 idx2
+            lassign [lindex $occs [expr {$i-1}]] word1 lemma1 line1 idx1 rank1
+            lassign [lindex $occs $i]              word2 lemma2 line2 idx2 rank2
             set gap [expr {$idx2 - $idx1}]
             if {$gap <= $scope} {
-                lappend level1 [list $word1 $line1 $word2 $line2 $gap]
+                lappend level1 [list $word1 $line1 $word2 $line2 $gap $rank1 $rank2]
             }
         }
     }
@@ -2074,21 +2218,21 @@ proc find-repetitions {fpath} {
     if {$::cfg_repetition_hidden} {
         set long_occs {}
         foreach occ $occurrences {
-            lassign $occ word lemma line idx
+            lassign $occ word lemma line idx rank
             if {[string length $word] >= $min_len} {
                 lappend long_occs $occ
             }
         }
         set n [llength $long_occs]
         for {set i 0} {$i < $n} {incr i} {
-            lassign [lindex $long_occs $i] wordA lemmaA lineA idxA
+            lassign [lindex $long_occs $i] wordA lemmaA lineA idxA rankA
             for {set j [expr {$i+1}]} {$j < $n} {incr j} {
-                lassign [lindex $long_occs $j] wordB lemmaB lineB idxB
+                lassign [lindex $long_occs $j] wordB lemmaB lineB idxB rankB
                 set gap [expr {$idxB - $idxA}]
                 if {$gap > $scope} break
                 if {$lemmaA eq $lemmaB} continue
                 if {[string first $wordA $wordB] >= 0 || [string first $wordB $wordA] >= 0} {
-                    lappend level2 [list $wordA $lineA $wordB $lineB $gap]
+                    lappend level2 [list $wordA $lineA $wordB $lineB $gap $rankA $rankB]
                 }
             }
         }
@@ -2349,7 +2493,67 @@ proc br-analyse-shortcut {} {
     }
 }
 
+# Analysis tools launcher - a small chooser dialog listing Structure,
+# Repetitions, Word Occurrences, Spelling and Synonyms. Picking one destroys
+# the menu (releasing its grab) before opening the chosen tool, so only ever
+# one analysis dialog is on screen and grabbing at a time - previously
+# Structure (.adlg) stayed open underneath whichever tool was launched from
+# its button row, and since .adlg still held the grab, the new tool window
+# could end up stacked behind it instead of in front.
+proc analyse-menu-open {w which fpath} {
+    catch {destroy $w}
+    switch -- $which {
+        structure   { analyse-structure-dialog $fpath }
+        repetitions { repetitions-dialog $fpath }
+        occurrences { word-occurrences-dialog $fpath }
+        chapters    { chapter-occurrences-dialog $fpath }
+        spelling    { spellcheck-dialog $fpath }
+        synonyms    { synonyms-prompt }
+    }
+}
+
 proc analyse-dialog {fpath} {
+    if {![file exists $fpath]} { info-dialog "File not found: $fpath"; return }
+
+    set w .amenu
+    catch {destroy $w}
+    toplevel $w
+    wm title $w [t br_analyse_menu_title]
+    wm resizable $w 0 0
+    wm transient $w .
+
+    label $w.hdr -text "[file tail $fpath]" -font [list [lindex $::font 0] [lindex $::font 1] bold] \
+        -bg $::bg_bar -fg $::fg_bar -anchor w -padx 10 -pady 5
+    pack $w.hdr -fill x
+
+    frame $w.btns -bg $::bg
+    button $w.btns.structure -text [t br_analyse_title]      -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w structure   $fpath]
+    button $w.btns.rep       -text [t br_repetitions_title]  -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w repetitions $fpath]
+    button $w.btns.occ       -text [t br_word_occ_title]     -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w occurrences $fpath]
+    button $w.btns.chap      -text [t br_chapter_occ_title]  -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w chapters    $fpath]
+    button $w.btns.spell     -text [t br_spellcheck_title]   -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w spelling    $fpath]
+    button $w.btns.syn       -text [t br_synonyms_title]     -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w synonyms    $fpath]
+    pack $w.btns.structure $w.btns.rep $w.btns.occ $w.btns.chap $w.btns.spell $w.btns.syn \
+        -fill x -padx 10 -pady 4
+
+    button $w.cancel -text [t dlg_cancel] -font $::font_sm -command [list destroy $w]
+    pack $w.cancel -side bottom -anchor e -padx 8 -pady 6
+    pack $w.btns -fill both -expand 1 -padx 2 -pady 2
+
+    bind $w <Escape> [list destroy $w]
+    update
+    grab $w
+    focus $w.btns.structure
+    tkwait window $w
+}
+
+proc analyse-structure-dialog {fpath} {
     set data [analyse-data $fpath]
     if {$data eq {}} { info-dialog "File not found: $fpath"; return }
     lassign $data total nsec sdata
@@ -2397,16 +2601,8 @@ proc analyse-dialog {fpath} {
     pack $w.f.t  -side left  -fill both -expand 1
 
     frame $w.btns
-    button $w.btns.rep   -text [t br_repetitions_title] -font $::font_sm -command [list repetitions-dialog $fpath]
-    button $w.btns.occ   -text [t br_word_occ_title] -font $::font_sm -command [list word-occurrences-dialog $fpath]
-    button $w.btns.spell -text [t br_spellcheck_title] -font $::font_sm -command [list spellcheck-dialog $fpath]
-    button $w.btns.syn   -text [t br_synonyms_title] -font $::font_sm -command synonyms-prompt
     button $w.btns.ok    -text "OK" -font $::font_sm -command [list destroy $w]
     pack $w.btns.ok    -side right -padx 8 -pady 6
-    pack $w.btns.rep   -side right -padx 4 -pady 6
-    pack $w.btns.occ   -side right -padx 4 -pady 6
-    pack $w.btns.spell -side right -padx 4 -pady 6
-    pack $w.btns.syn   -side right -padx 4 -pady 6
 
     pack $w.hdr  -fill x
     pack $w.btns -side bottom -fill x
@@ -2475,11 +2671,11 @@ proc repetitions-dialog {fpath} {
     } else {
         $w.f.t insert end "\n  [t br_repetitions_level1]\n" heading_tag
         foreach row $level1 {
-            lassign $row word1 line1 word2 line2 gap
+            lassign $row word1 line1 word2 line2 gap rank1 rank2
             set _tag "rephit$_rn"; incr _rn
             lappend _rowlines [list [lindex [split [$w.f.t index end-1c] .] 0] $line1]
             $w.f.t insert end "  \"$word1\" ([t br_repetitions_line $line1])  ->  \"$word2\" ([t br_repetitions_line $line2])   [t br_repetitions_distance $gap]\n" [list dim_tag $_tag]
-            $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $line2 $word2]; break"
+            $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $rank1 $line2 $word2 $rank2]; break"
             $w.f.t tag bind $_tag <Enter> [list $w.f.t configure -cursor hand2]
             $w.f.t tag bind $_tag <Leave> [list $w.f.t configure -cursor arrow]
         }
@@ -2488,11 +2684,11 @@ proc repetitions-dialog {fpath} {
         if {[llength $level2] > 0} {
             $w.f.t insert end "\n  [t br_repetitions_level2]\n" heading_tag
             foreach row $level2 {
-                lassign $row word1 line1 word2 line2 gap
+                lassign $row word1 line1 word2 line2 gap rank1 rank2
                 set _tag "rephit$_rn"; incr _rn
                 lappend _rowlines [list [lindex [split [$w.f.t index end-1c] .] 0] $line1]
                 $w.f.t insert end "  \"$word1\" ([t br_repetitions_line $line1])  ->  \"$word2\" ([t br_repetitions_line $line2])   [t br_repetitions_distance $gap]\n" [list dim_tag $_tag]
-                $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $line2 $word2]; break"
+                $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $rank1 $line2 $word2 $rank2]; break"
                 $w.f.t tag bind $_tag <Enter> [list $w.f.t configure -cursor hand2]
                 $w.f.t tag bind $_tag <Leave> [list $w.f.t configure -cursor arrow]
             }
@@ -2542,23 +2738,30 @@ proc repetitions-clear-highlight {} {
     catch { [primary-ed] tag remove repfound 1.0 end }
 }
 
-# Selects $word on $line in $t (if found) using the repfound highlight tag.
-proc repetitions-highlight-word {t line word} {
+# Selects the $occurrence'th match (1-based) of $word on $line in $t (if
+# found) using the repfound highlight tag. $occurrence lets two repetitions of
+# the same word on the same line (e.g. "pouvait ... pouvait" both on line 4)
+# each get their own occurrence highlighted instead of both searches landing
+# on the first match.
+proc repetitions-highlight-word {t line word {occurrence 1}} {
     set last [lindex [split [$t index end] .] 0]
     if {$line < 1 || $line >= $last} return
-    set pos [$t search -nocase -- $word "${line}.0" "${line}.end"]
-    if {$pos ne ""} {
-        $t tag add repfound $pos "$pos + [string length $word] chars"
+    set start "${line}.0"
+    set pos ""
+    for {set i 0} {$i < $occurrence} {incr i} {
+        set pos [$t search -nocase -- $word $start "${line}.end"]
+        if {$pos eq ""} { return }
+        set start "$pos + [string length $word] chars"
     }
+    $t tag add repfound $pos "$pos + [string length $word] chars"
 }
 
 # Jumps to the first occurrence of a repetition in the editor, highlighting
 # both repeated words, and makes the editor editable so the repetition can be
-# fixed right away. Closes the Structure dialog (it would otherwise keep a
-# grab blocking the editor) but leaves the Repetitions dialog open so the
-# user can click through several rows without reopening it.
-proc repetitions-jump {fpath line1 word1 line2 word2} {
-    catch {destroy .adlg}
+# fixed right away. Releases the Repetitions dialog's own grab (it would
+# otherwise keep blocking the editor) but leaves the dialog open so the user
+# can click through several rows without reopening it.
+proc repetitions-jump {fpath line1 word1 rank1 line2 word2 rank2} {
     catch {grab release .rpdlg}
 
     if {[file normalize $fpath] ne [file normalize $::filename] || ![winfo ismapped .ed]} {
@@ -2568,17 +2771,13 @@ proc repetitions-jump {fpath line1 word1 line2 word2} {
     set t [primary-ed]
     $t tag remove repfound 1.0 end
     $t tag configure repfound -background "#5a3a00" -foreground "#ffdd88"
-    repetitions-highlight-word $t $line1 $word1
-    repetitions-highlight-word $t $line2 $word2
+    repetitions-highlight-word $t $line1 $word1 $rank1
+    repetitions-highlight-word $t $line2 $word2 $rank2
 
     $t mark set insert "${line1}.0"
     $t see insert
     focus -force $t
 
-    # The "a" cmd-mode keypress that opened the Structure dialog is still
-    # waiting (nested tkwait through .adlg/.rpdlg) and only resets
-    # gui_cmd_mode once .rpdlg closes; reset it now so the editor is
-    # immediately editable.
     set ::gui_cmd_mode 0
     ed-status
 
@@ -2614,6 +2813,7 @@ proc spellcheck-dialog {fpath} {
     update
 
     set results [spell-check-document $fpath]
+    if {![winfo exists $w]} { return }
     destroy $w.wait
 
     frame $w.f -bg $::bg
@@ -2658,6 +2858,7 @@ proc spellcheck-dialog {fpath} {
     bind $w <Escape> [list destroy $w]
     bind $w <Destroy> [list repetitions-clear-highlight]
     update
+    if {![winfo exists $w]} { return }
     grab $w
     focus $w.ok
     tkwait window $w
@@ -2666,7 +2867,6 @@ proc spellcheck-dialog {fpath} {
 # Single-word sibling of repetitions-jump: jumps to and highlights one
 # misspelled word, leaving the Spelling dialog open for further clicks.
 proc spellcheck-jump {fpath line word} {
-    catch {destroy .adlg}
     catch {grab release .spdlg}
 
     if {[file normalize $fpath] ne [file normalize $::filename] || ![winfo ismapped .ed]} {
@@ -2761,45 +2961,255 @@ proc synonyms-prompt {} {
     if {$word ne ""} { synonyms-dialog $word }
 }
 
+# Re-fills $w.f.lb from $data (a {word count} pair list) and rebuilds
+# ::wodlg_order, the parallel list of words in listbox-index order that
+# wodlg-search scans (avoids re-parsing the fixed-width formatted lines).
+proc wodlg-populate {w data} {
+    set ::wodlg_order {}
+    $w.f.lb delete 0 end
+    foreach pair $data {
+        lassign $pair word count
+        $w.f.lb insert end [format "%-30s %6d" $word $count]
+        lappend ::wodlg_order $word
+    }
+}
+
+proc wodlg-sort {w mode} {
+    set ::wodlg_sort $mode
+    if {$mode eq "alpha"} {
+        wodlg-populate $w [lsort -index 0 $::wodlg_data]
+    } else {
+        wodlg-populate $w $::wodlg_data
+    }
+    $w.top.bycount configure -relief [expr {$mode eq "count" ? "sunken" : "raised"}]
+    $w.top.byalpha configure -relief [expr {$mode eq "alpha" ? "sunken" : "raised"}]
+}
+
+# Jumps to and selects the first word starting with (or, failing that,
+# containing) the current search text. Works in either sort mode, but reads
+# naturally as a type-ahead jump once sorted alphabetically.
+proc wodlg-search {w} {
+    set needle [string tolower [string trim $::wodlg_search]]
+    if {$needle eq ""} return
+    set fallback -1
+    set idx 0
+    foreach word $::wodlg_order {
+        set pos [string first $needle $word]
+        if {$pos == 0} {
+            $w.f.lb selection clear 0 end
+            $w.f.lb selection set $idx
+            $w.f.lb see $idx
+            return
+        }
+        if {$pos > 0 && $fallback < 0} { set fallback $idx }
+        incr idx
+    }
+    if {$fallback >= 0} {
+        $w.f.lb selection clear 0 end
+        $w.f.lb selection set $fallback
+        $w.f.lb see $fallback
+    }
+}
+
 proc word-occurrences-dialog {fpath} {
     if {![file exists $fpath]} return
+
+    set word_data [get-word-occurrences $fpath]
+    if {[llength $word_data] == 0} {
+        info-dialog [t br_word_occ_empty]
+        return
+    }
+    set ::wodlg_data $word_data
+    set ::wodlg_search ""
 
     set w .wodlg
     catch {destroy $w}
     toplevel $w
-    wm title $w "Word Occurrences"
-    wm geometry $w 400x500
+    wm title $w [t br_word_occ_title]
+    wm geometry $w 420x520
     wm transient $w .
 
-    set word_data [get-word-occurrences $fpath]
-    if {[llength $word_data] == 0} {
-        info-dialog "No words to display"
-        return
-    }
+    label $w.hdr -text "[file tail $fpath]" -font [list [lindex $::font 0] [lindex $::font 1] bold] \
+        -bg $::bg_bar -fg $::fg_bar -anchor w -padx 10 -pady 5
+    pack $w.hdr -fill x
 
-    catch {
-        frame $w.f
-        listbox $w.f.lb -font [list [lindex $::font 0] 9] -yscrollcommand [list $w.f.sb set] -width 50 -height 20
-        scrollbar $w.f.sb -orient vertical -command [list $w.f.lb yview]
+    frame $w.top -bg $::bg
+    label $w.top.lbl -text [t br_word_occ_search] -font $::font_sm -bg $::bg -fg $::fg
+    entry $w.top.search -textvariable ::wodlg_search -font $::font_sm
+    button $w.top.bycount -text [t br_word_occ_by_count] -font $::font_sm \
+        -command [list wodlg-sort $w count]
+    button $w.top.byalpha -text [t br_word_occ_by_alpha] -font $::font_sm \
+        -command [list wodlg-sort $w alpha]
+    pack $w.top.lbl    -side left -padx {8 2} -pady 6
+    pack $w.top.search -side left -fill x -expand 1 -padx 2 -pady 6
+    pack $w.top.byalpha -side right -padx {2 8} -pady 6
+    pack $w.top.bycount -side right -padx 2 -pady 6
+    pack $w.top -fill x
 
-        foreach pair $word_data {
-            lassign $pair word count
-            $w.f.lb insert end [format "%-30s %6d" $word $count]
-        }
+    frame $w.f -bg $::bg
+    listbox $w.f.lb -font $::font_sm -bg $::bg -fg $::fg \
+        -yscrollcommand [list $w.f.sb set] -width 50 -height 20 \
+        -selectbackground $::bg_sel -selectforeground $::fg
+    scrollbar $w.f.sb -orient vertical -command [list $w.f.lb yview]
+    pack $w.f.sb -side right -fill y
+    pack $w.f.lb -side left -fill both -expand 1
+    pack $w.f -fill both -expand 1 -padx 8 -pady 4
 
-        pack $w.f.sb -side right -fill y
-        pack $w.f.lb -side left -fill both -expand 1
-        pack $w.f -fill both -expand 1 -padx 8 -pady 8
+    wodlg-sort $w count
 
-        frame $w.btns
-        button $w.btns.ok -text "Close" -font $::font_sm -command [list destroy $w]
-        pack $w.btns.ok -padx 8 -pady 6
-        pack $w.btns -fill x
-    }
+    bind $w.top.search <KeyRelease> [list wodlg-search $w]
 
+    frame $w.btns
+    button $w.btns.ok -text "OK" -font $::font_sm -command [list destroy $w]
+    pack $w.btns.ok -padx 8 -pady 6
+    pack $w.btns -fill x
+
+    bind $w <Escape> [list destroy $w]
     update
     grab $w
-    focus $w.f.lb
+    focus $w.top.search
+}
+
+# --- chapter-occurrences side panel (F11, same key as the editor's TOC) ----
+# A lightweight, dialog-local sibling of the pinned TOC panel (gui-toc-panel.tcl):
+# same right-side layout and listbox styling, but scoped to $w and backed by
+# ::chodlg_chapters (built once in chapter-occurrences-dialog) instead of
+# toc-collect/the live editor. Kept self-contained rather than reusing the
+# real toc-panel-* procs since those are hardwired to .ed.t/.ed.toc.
+
+proc chodlg-toc-fill {w} {
+    set lst $w.side.lst
+    $lst delete 0 end
+    foreach item $::chodlg_chapters {
+        lassign $item title level line
+        set indent [string repeat "  " [expr {max(0, $level - 1)}]]
+        set lbl [expr {$title eq "" ? [t br_analyse_intro] : $title}]
+        $lst insert end " ${indent}${lbl}"
+    }
+}
+
+proc chodlg-toc-jump {w} {
+    set sel [$w.side.lst curselection]
+    if {![llength $sel]} return
+    set idx [lindex $sel 0]
+    if {$idx >= [llength $::chodlg_chapters]} return
+    lassign [lindex $::chodlg_chapters $idx] title level line
+    dlg-text-center-line $w.f.t $line
+}
+
+proc chodlg-toc-open {w} {
+    if {[winfo exists $w.side]} return
+    frame $w.side -bg $::bg_bar -bd 0 -width 180
+    pack propagate $w.side 0
+
+    frame $w.side.sep -bg $::fg_bar -width 5 -cursor sb_h_double_arrow
+    pack $w.side.sep -side left -fill y
+    bind $w.side.sep <ButtonPress-1> "
+        set ::_chodlg_drag_x %X
+        set ::_chodlg_drag_w \[winfo width $w.side\]
+    "
+    bind $w.side.sep <B1-Motion> \
+        "$w.side configure -width \[expr {max(80, min(400, \$::_chodlg_drag_w - (%X - \$::_chodlg_drag_x)))}\]"
+
+    frame $w.side.inner -bg $::bg_bar
+    pack $w.side.inner -fill both -expand 1
+    label $w.side.inner.hdr -text [t toc_title] -bg $::bg_bar -fg $::fg_bar \
+        -font $::font_sm -anchor w -padx 6 -pady 4
+    pack $w.side.inner.hdr -side top -fill x
+
+    scrollbar $w.side.sb -orient vertical -command [list $w.side.lst yview] \
+        -bg $::bg_bar -troughcolor $::bg
+    listbox $w.side.lst -font $::font_sm -bg $::bg -fg $::cfg_color_heading \
+        -selectbackground $::bg_sel -selectforeground $::fg \
+        -activestyle none -borderwidth 0 -highlightthickness 0 \
+        -relief flat -width 0 -height 0 -yscrollcommand [list $w.side.sb set]
+    pack $w.side.sb  -in $w.side.inner -side right -fill y
+    pack $w.side.lst -in $w.side.inner -fill both -expand 1
+
+    # -before (not -after) $w.f: pack carves slices in list order, and $w.f
+    # (packed earlier with -fill both -expand 1) already claims the entire
+    # remaining cavity once it's processed - inserting $w.side after it in
+    # the order leaves it 0 cavity to carve from (winfo ismapped 0, 1x1).
+    # Inserting it before $w.f makes $w.side's fixed-width slice get carved
+    # from the full cavity first, and $w.f then only fills what's left.
+    pack $w.side -side right -fill y -before $w.f
+
+    bind $w.side.lst <ButtonRelease-1> [list chodlg-toc-jump $w]
+    bind $w.side.lst <Return> "[list chodlg-toc-jump $w]; break"
+
+    chodlg-toc-fill $w
+    focus $w.side.lst
+}
+
+proc chodlg-toc-close {w} {
+    catch { destroy $w.side }
+    catch { focus $w.f.t }
+}
+
+proc chodlg-toc-toggle {w} {
+    if {[winfo exists $w.side]} { chodlg-toc-close $w } else { chodlg-toc-open $w }
+}
+
+proc chapter-occurrences-dialog {fpath} {
+    if {![file exists $fpath]} return
+    set chapters [get-chapter-occurrences $fpath]
+    if {[llength $chapters] == 0} { info-dialog [t br_analyse_empty]; return }
+
+    set w .chodlg
+    catch {destroy $w}
+    toplevel $w
+    wm title $w [t br_chapter_occ_title]
+    wm geometry $w 520x420
+    wm transient $w .
+
+    label $w.hdr -text "[file tail $fpath]" -font [list [lindex $::font 0] [lindex $::font 1] bold] \
+        -bg $::bg_bar -fg $::fg_bar -anchor w -padx 10 -pady 5
+    pack $w.hdr -fill x
+
+    frame $w.f -bg $::bg
+    text $w.f.t -font $::font_sm -bg $::bg -fg $::fg -bd 0 -highlightthickness 0 \
+        -yscrollcommand [list $w.f.sb set] -wrap none -width 66 -height 22 \
+        -selectbackground $::bg_sel -selectforeground $::fg -cursor arrow -padx 10 -pady 6
+    scrollbar $w.f.sb -orient vertical -command [list $w.f.t yview]
+
+    $w.f.t tag configure heading_tag -foreground $::cfg_color_heading
+    $w.f.t tag configure dim_tag     -foreground $::fg_bar
+
+    set ::chodlg_chapters {}
+    $w.f.t configure -state normal
+    foreach ch $chapters {
+        lassign $ch title level wd
+        set lbl [expr {$title eq "" ? [t br_analyse_intro] : $title}]
+        set line [lindex [split [$w.f.t index end-1c] .] 0]
+        lappend ::chodlg_chapters [list $title $level $line]
+        $w.f.t insert end "\n${lbl}\n" heading_tag
+        if {[llength $wd] == 0} {
+            $w.f.t insert end "  [t br_analyse_empty]\n" dim_tag
+        } else {
+            foreach pair $wd {
+                lassign $pair word count
+                $w.f.t insert end [format "  %-28s %6d\n" $word $count] dim_tag
+            }
+        }
+    }
+    $w.f.t configure -state disabled
+
+    pack $w.f.sb -side right -fill y
+    pack $w.f.t  -side left  -fill both -expand 1
+    pack $w.f    -fill both -expand 1 -padx 2 -pady 2
+
+    frame $w.btns
+    button $w.btns.ok -text "OK" -font $::font_sm -command [list destroy $w]
+    pack $w.btns.ok -side right -padx 8 -pady 6
+    pack $w.btns -side bottom -fill x
+
+    bind $w <$::cfg_key_toc> [list chodlg-toc-toggle $w]
+    bind $w <Return> [list destroy $w]
+    bind $w <Escape> [list destroy $w]
+    update
+    grab $w
+    focus $w.btns.ok
+    tkwait window $w
 }
 
 # --- TUI dialogs -----------------------------------------------------------
@@ -3348,6 +3758,441 @@ proc br-is-root {dir} {
 }
 
 # ===========================================================================
+# tui-theme-editor.tcl
+# ===========================================================================
+# --- TUI theme editor (optional module) -------------------------------------
+# Lets the user pick tui_color_* values (dark base + light _alt variants) and
+# toggle tui_colors/tui_256colors/tui_truecolor from inside the TUI itself,
+# instead of hand-editing ~/.writhdeck.ini. Optional all-or-nothing module,
+# same pattern as src/analysis.tcl/src/subdirs.tcl (proc-only, safe to load
+# unconditionally - TUI_THEME_EDITOR build flag, on by default for
+# writhdeck.tcl/writhdeck-cli.tcl, off by default for writhdeck-mini.tcl/
+# writhdeck-jim.tcl). Integrates as a third tab ("Theme") in tui-config-dialog
+# (src/tui.tcl), which is core/always-present - every reference to this
+# module's procs there is guarded with [info procs tui-theme-editor-init] ne
+# "", so tui-config-dialog silently falls back to its original two tabs
+# (Timer/Misc) when this module is excluded from the build.
+
+# --- color math (hex -> nearest 256-color index / nearest ANSI-16 name) -----
+# Standard xterm-256 approximation: 6-level color cube (indices 16-231) plus a
+# 24-step greyscale ramp (232-255), picking whichever is closer in RGB space.
+# Used both to derive 256/name representations for a GUI-scheme-derived
+# preset (only hex is stored per scheme) and to compute 256/hex for the
+# built-in "ansi-default" preset (only names are hand-picked there).
+
+proc hex-to-rgb {hex} {
+    set hex [string trimleft $hex "#"]
+    scan $hex "%2x%2x%2x" r g b
+    return [list $r $g $b]
+}
+
+proc rgb-256-cube-level {v} {
+    set steps {0 95 135 175 215 255}
+    set best 0
+    set bestd 999999
+    for {set i 0} {$i < 6} {incr i} {
+        set d [expr {abs($v - [lindex $steps $i])}]
+        if {$d < $bestd} { set bestd $d; set best $i }
+    }
+    return $best
+}
+
+proc hex-to-256 {hex} {
+    lassign [hex-to-rgb $hex] r g b
+    set ri [rgb-256-cube-level $r]
+    set gi [rgb-256-cube-level $g]
+    set bi [rgb-256-cube-level $b]
+    set steps {0 95 135 175 215 255}
+    set cr [lindex $steps $ri]
+    set cg [lindex $steps $gi]
+    set cb [lindex $steps $bi]
+    set cube_idx [expr {16 + 36*$ri + 6*$gi + $bi}]
+    set cube_err [expr {($r-$cr)*($r-$cr) + ($g-$cg)*($g-$cg) + ($b-$cb)*($b-$cb)}]
+
+    set grey_avg [expr {($r+$g+$b)/3}]
+    set gstep [expr {max(0, min(23, round(($grey_avg - 8) / 10.0)))}]
+    set gval [expr {8 + $gstep*10}]
+    set grey_idx [expr {232 + $gstep}]
+    set grey_err [expr {($r-$gval)*($r-$gval) + ($g-$gval)*($g-$gval) + ($b-$gval)*($b-$gval)}]
+
+    return [expr {$cube_err <= $grey_err ? $cube_idx : $grey_idx}]
+}
+
+# Reference RGB for the 16 named ANSI colors (typical xterm defaults) - not
+# canonical (every terminal theme remaps these), just a reasonable fixed
+# table to measure "nearest named color" against.
+set ::ansi16_hex [dict create \
+    black         "#000000" red           "#cd0000" \
+    green         "#00cd00" yellow        "#cdcd00" \
+    blue          "#0000ee" magenta       "#cd00cd" \
+    cyan          "#00cdcd" white         "#e5e5e5" \
+    bright_black  "#7f7f7f" bright_red    "#ff0000" \
+    bright_green  "#00ff00" bright_yellow "#ffff00" \
+    bright_blue   "#5c5cff" bright_magenta "#ff00ff" \
+    bright_cyan   "#00ffff" bright_white  "#ffffff" \
+]
+
+proc hex-to-ansi16-name {hex} {
+    lassign [hex-to-rgb $hex] r g b
+    set best ""
+    set bestd 999999999
+    foreach name [dict keys $::ansi16_hex] {
+        lassign [hex-to-rgb [dict get $::ansi16_hex $name]] rr gg bb
+        set d [expr {($r-$rr)*($r-$rr) + ($g-$gg)*($g-$gg) + ($b-$bb)*($b-$bb)}]
+        if {$d < $bestd} { set bestd $d; set best $name }
+    }
+    return $best
+}
+
+# --- built-in TUI-native presets ---------------------------------------------
+# Each field maps to a dict of {name <ansi16 name> 256 <index> hex <#RRGGBB>}
+# so a preset can be applied consistently regardless of which of the 3 color
+# modes (named/256/truecolor) is active - see tui-theme-editor-apply-preset.
+
+proc ansi-name-triple {name} {
+    if {$name eq ""} { return [dict create name "" 256 "" hex ""] }
+    set hex [dict get $::ansi16_hex $name]
+    return [dict create name $name 256 [hex-to-256 $hex] hex $hex]
+}
+
+proc hex-triple {hex} {
+    return [dict create name [hex-to-ansi16-name $hex] 256 [hex-to-256 $hex] hex $hex]
+}
+
+set ::tui_theme_defs [dict create]
+
+dict set ::tui_theme_defs ansi-default [dict create \
+    heading     [ansi-name-triple red] \
+    comment     [ansi-name-triple white] \
+    markup      [ansi-name-triple green] \
+    bar_fg      [ansi-name-triple black] \
+    bar_bg      [ansi-name-triple yellow] \
+    sel_bg      [ansi-name-triple ""] \
+    fg          [ansi-name-triple ""] \
+    bg          [ansi-name-triple ""] \
+    heading_alt [ansi-name-triple red] \
+    comment_alt [ansi-name-triple blue] \
+    markup_alt  [ansi-name-triple green] \
+    fg_alt      [ansi-name-triple ""] \
+    bg_alt      [ansi-name-triple ""] \
+]
+
+# Same numbers as the "warm palette" example in ini-save's INI comments
+# (src/config.tcl) - hand-picked 256/hex pairs, with the 16-color "name"
+# derived from the hex (a custom warm RGB has no clean named equivalent, so
+# nearest-match is the honest answer there). Light (_alt) group reuses
+# ansi-default's light names - a dedicated light-mode warm palette wasn't
+# designed, and named colors can't represent the fine hue differences a
+# truecolor palette like this is meant for anyway.
+dict set ::tui_theme_defs ansi-warm [dict create \
+    heading     [hex-triple "#ffaf00"] \
+    comment     [hex-triple "#af8700"] \
+    markup      [hex-triple "#d78700"] \
+    bar_fg      [hex-triple "#ffd700"] \
+    bar_bg      [hex-triple "#875f00"] \
+    sel_bg      [hex-triple "#5f0000"] \
+    fg          [hex-triple "#d7c9a7"] \
+    bg          [hex-triple "#1c1810"] \
+    heading_alt [ansi-name-triple red] \
+    comment_alt [ansi-name-triple blue] \
+    markup_alt  [ansi-name-triple green] \
+    fg_alt      [ansi-name-triple ""] \
+    bg_alt      [ansi-name-triple ""] \
+]
+
+# --- presets derived from the GUI color schemes (src/schemes/*.tcl) --------
+# "Tant qu'a faire" bonus: every GUI scheme already carries hex colors for
+# dark+light mode, which map cleanly onto the TUI dark/_alt split - so these
+# come for free from ::scheme_defs, no separate data to maintain. bar_fg/
+# bar_bg/sel_bg (no _alt in TUI - not mode-dependent there) use the scheme's
+# dark-mode color_fg_bar/color_bg_bar/color_bg_sel.
+
+proc tui-theme-gui-scheme-names {} {
+    if {![info exists ::scheme_defs]} { return {} }
+    return [lsort [dict keys $::scheme_defs]]
+}
+
+proc tui-theme-gui-scheme-field-map {} {
+    return {
+        heading      color_heading      heading_alt color_heading_alt
+        comment      color_comment      comment_alt color_comment_alt
+        markup       color_markup       markup_alt  color_markup_alt
+        bar_fg       color_fg_bar       bar_bg      color_bg_bar
+        sel_bg       color_bg_sel       fg          color_fg
+        bg           color_bg           fg_alt      color_fg_alt
+        bg_alt       color_bg_alt
+    }
+}
+
+proc tui-theme-value-from-gui-scheme {scheme field mode} {
+    set map [tui-theme-gui-scheme-field-map]
+    if {![dict exists $map $field]} { return "" }
+    set key [dict get $map $field]
+    if {![dict exists $::scheme_defs $scheme $key]} { return "" }
+    set hex [dict get $::scheme_defs $scheme $key]
+    switch -- $mode {
+        hex  { return $hex }
+        256  { return [hex-to-256 $hex] }
+        name { return [hex-to-ansi16-name $hex] }
+        default { return "" }
+    }
+}
+
+# Ordered list of {name} preset choices for the "Preset" field: the built-in
+# TUI-native ones first, then one "gui:<scheme>" per available GUI scheme.
+proc theme-editor-preset-list {} {
+    set names [lsort [dict keys $::tui_theme_defs]]
+    foreach s [tui-theme-gui-scheme-names] { lappend names "gui:$s" }
+    return $names
+}
+
+# Copies preset $name's values into every color field of $state, picking the
+# name/256/hex representation that matches $state's own (in-progress,
+# unsaved) truecolor/c256 toggles - so re-applying the same preset later
+# after switching modes fills in the right kind of value for that mode.
+# Leaves the toggles and the preset_browse field untouched.
+proc tui-theme-editor-apply-preset {state name} {
+    set mode [expr {[dict get $state truecolor] ? "hex" \
+        : ([dict get $state c256] ? "256" : "name")}]
+    set fields {heading comment markup bar_fg bar_bg sel_bg fg bg \
+                heading_alt comment_alt markup_alt fg_alt bg_alt}
+
+    if {[string match "gui:*" $name]} {
+        set scheme [string range $name 4 end]
+        foreach f $fields {
+            set v [tui-theme-value-from-gui-scheme $scheme $f $mode]
+            dict set state $f $v
+        }
+    } elseif {[dict exists $::tui_theme_defs $name]} {
+        set def [dict get $::tui_theme_defs $name]
+        foreach f $fields {
+            if {[dict exists $def $f $mode]} {
+                dict set state $f [dict get $def $f $mode]
+            }
+        }
+    }
+    return $state
+}
+
+# --- field list ---------------------------------------------------------
+# {type statekey is_bg label}.
+# type "preset" -> statekey (preset_browse) holds the currently-highlighted
+#   (not yet applied) preset name; LEFT/RIGHT browse, SPACE/ENTER applies.
+# type "toggle" -> statekey is a boolean field, label unused (translated
+#   in-line in tui-theme-editor-lines instead, only 3 of them).
+# type "color"  -> statekey is a tui_color_* field (dark base or _alt light
+#   variant); is_bg picks whether the live preview swatch is rendered as a
+#   foreground glyph ("###") or a filled background block ("   "); label is
+#   the raw INI key name, shown as-is (untranslated, like a scheme/font-family
+#   name) rather than adding 13 more translated field labels for what are
+#   already the literal config key names documented in CLAUDE.themes.md.
+proc theme-editor-field-spec {} {
+    return {
+        {preset preset_browse 0 ""}
+        {toggle colors    0 ""}
+        {toggle c256      0 ""}
+        {toggle truecolor 0 ""}
+        {color  heading      0 heading}
+        {color  comment      0 comment}
+        {color  markup       0 markup}
+        {color  bar_fg       0 bar_fg}
+        {color  bar_bg       1 bar_bg}
+        {color  sel_bg       1 sel_bg}
+        {color  fg           0 fg}
+        {color  bg           1 bg}
+        {color  heading_alt  0 heading_alt}
+        {color  comment_alt  0 comment_alt}
+        {color  markup_alt   0 markup_alt}
+        {color  fg_alt       0 fg_alt}
+        {color  bg_alt       1 bg_alt}
+    }
+}
+
+# Cycle order for LEFT/RIGHT on a color field ("" = terminal default /
+# reverse video, depending on the field - see tui-theme-editor-lines).
+set ::theme_editor_color_names {
+    "" black red green yellow blue magenta cyan white
+    bright_black bright_red bright_green bright_yellow
+    bright_blue bright_magenta bright_cyan bright_white
+}
+
+proc tui-theme-editor-field-count {} {
+    return [llength [theme-editor-field-spec]]
+}
+
+# Snapshots the current tui_color_* globals into a plain dict. Nothing is
+# written back to ::cfg_tui_* until tui-theme-editor-apply runs (on save) -
+# mirrors how tui-config-dialog's other tabs keep local copies of
+# timer_dur/autosave_int etc. and only commit them on 's'. preset_browse
+# starts on the first available preset name (purely a UI cursor - browsing
+# it has no effect until SPACE/ENTER applies it).
+proc tui-theme-editor-init {} {
+    set presets [theme-editor-preset-list]
+    return [dict create \
+        preset_browse [expr {[llength $presets] ? [lindex $presets 0] : ""}] \
+        colors      $::cfg_tui_colors \
+        c256        $::cfg_tui_256colors \
+        truecolor   $::cfg_tui_truecolor \
+        heading     $::cfg_tui_color_heading \
+        comment     $::cfg_tui_color_comment \
+        markup      $::cfg_tui_color_markup \
+        bar_fg      $::cfg_tui_color_bar_fg \
+        bar_bg      $::cfg_tui_color_bar_bg \
+        sel_bg      $::cfg_tui_color_sel_bg \
+        fg          $::cfg_tui_color_fg \
+        bg          $::cfg_tui_color_bg \
+        heading_alt $::cfg_tui_color_heading_alt \
+        comment_alt $::cfg_tui_color_comment_alt \
+        markup_alt  $::cfg_tui_color_markup_alt \
+        fg_alt      $::cfg_tui_color_fg_alt \
+        bg_alt      $::cfg_tui_color_bg_alt \
+    ]
+}
+
+proc tui-theme-editor-apply {state} {
+    set ::cfg_tui_colors            [dict get $state colors]
+    set ::cfg_tui_256colors         [dict get $state c256]
+    set ::cfg_tui_truecolor         [dict get $state truecolor]
+    set ::cfg_tui_color_heading     [dict get $state heading]
+    set ::cfg_tui_color_comment     [dict get $state comment]
+    set ::cfg_tui_color_markup      [dict get $state markup]
+    set ::cfg_tui_color_bar_fg      [dict get $state bar_fg]
+    set ::cfg_tui_color_bar_bg      [dict get $state bar_bg]
+    set ::cfg_tui_color_sel_bg      [dict get $state sel_bg]
+    set ::cfg_tui_color_fg          [dict get $state fg]
+    set ::cfg_tui_color_bg          [dict get $state bg]
+    set ::cfg_tui_color_heading_alt [dict get $state heading_alt]
+    set ::cfg_tui_color_comment_alt [dict get $state comment_alt]
+    set ::cfg_tui_color_markup_alt  [dict get $state markup_alt]
+    set ::cfg_tui_color_fg_alt      [dict get $state fg_alt]
+    set ::cfg_tui_color_bg_alt      [dict get $state bg_alt]
+}
+
+# Applies one keypress ($key: LEFT, RIGHT, " ", ENTER, or "h") to the field
+# currently selected ($sel, matching theme-editor-field-spec's order) and
+# returns the updated state dict. $rows/$cols are only used for the "h"
+# (free-text hex/name entry) prompt.
+proc tui-theme-editor-key {state sel key rows cols} {
+    set spec [lindex [theme-editor-field-spec] $sel]
+    lassign $spec type statekey is_bg label
+
+    if {$type eq "toggle"} {
+        if {$key eq "LEFT" || $key eq "RIGHT" || $key eq " "} {
+            dict set state $statekey [expr {![dict get $state $statekey]}]
+        }
+        return $state
+    }
+
+    if {$type eq "preset"} {
+        set presets [theme-editor-preset-list]
+        set n [llength $presets]
+        if {$n == 0} { return $state }
+        set idx [lsearch -exact $presets [dict get $state $statekey]]
+        if {$idx < 0} { set idx 0 }
+        if {$key eq "LEFT"} {
+            dict set state $statekey [lindex $presets [expr {($idx - 1 + $n) % $n}]]
+        } elseif {$key eq "RIGHT"} {
+            dict set state $statekey [lindex $presets [expr {($idx + 1) % $n}]]
+        } elseif {$key eq " " || $key eq "ENTER"} {
+            set state [tui-theme-editor-apply-preset $state [dict get $state $statekey]]
+        }
+        return $state
+    }
+
+    # type "color"
+    if {$key eq "h"} {
+        set entered [string trim [tui-prompt "[t theme_hex_prompt] " $rows $cols]]
+        if {!$::tui_escaped} { dict set state $statekey $entered }
+        return $state
+    }
+
+    set names $::theme_editor_color_names
+    set n [llength $names]
+    set idx [lsearch -exact $names [dict get $state $statekey]]
+    if {$idx < 0} { set idx 0 }
+    if {$key eq "LEFT"} {
+        dict set state $statekey [lindex $names [expr {($idx - 1 + $n) % $n}]]
+    } elseif {$key eq "RIGHT" || $key eq " "} {
+        dict set state $statekey [lindex $names [expr {($idx + 1) % $n}]]
+    }
+    return $state
+}
+
+# Renders the Theme tab's content lines (section headers + one row per
+# field, '>' marking $sel), with a live ANSI/truecolor preview swatch on
+# each color row computed via the real tui-ansi-color - reusing it (rather
+# than duplicating its name/hex/256 resolution logic here) means the preview
+# always matches the real renderer exactly. tui-ansi-color reads
+# ::cfg_tui_truecolor/::cfg_tui_256colors as globals, so those are borrowed
+# to the in-progress (unsaved) truecolor/c256 toggle values for the span of
+# this call and restored immediately after - safe because nothing else runs
+# between the two assignments (single-threaded, no I/O in between).
+# While the cursor sits on the Presets row ($sel == 0), the color rows below
+# preview the *highlighted* (not yet applied) preset instead of the actual
+# saved fields - moving off that row (to edit a field, or a toggle) goes
+# back to showing the real, committed values. This reuses
+# tui-theme-editor-apply-preset itself (against a throwaway copy of $state,
+# never the real one) rather than a separate lookup path, so the preview is
+# guaranteed to show exactly what applying would actually produce.
+proc tui-theme-editor-lines {state sel} {
+    set specs [theme-editor-field-spec]
+
+    set save_true $::cfg_tui_truecolor
+    set save_256  $::cfg_tui_256colors
+    set ::cfg_tui_truecolor [dict get $state truecolor]
+    set ::cfg_tui_256colors [dict get $state c256]
+
+    set previewing [expr {$sel == 0}]
+    set display_state $state
+    if {$previewing} {
+        set display_state [tui-theme-editor-apply-preset $state [dict get $state preset_browse]]
+    }
+
+    set lines {}
+    for {set i 0} {$i < [llength $specs]} {incr i} {
+        if {$i == 0}  { lappend lines "  [t theme_preset_section]" }
+        if {$i == 1}  { lappend lines ""; lappend lines "  [t theme_master_section]" }
+        if {$i == 4}  { lappend lines ""; lappend lines "  [t theme_dark_section]" }
+        if {$i == 12} { lappend lines ""; lappend lines "  [t theme_light_section]" }
+        lassign [lindex $specs $i] type statekey is_bg label
+        set mark [expr {$i == $sel ? ">" : " "}]
+
+        if {$type eq "preset"} {
+            set val [dict get $state $statekey]
+            lappend lines [format "  %s %-22s (%s)" $mark $val [t theme_preset_apply_hint]]
+            continue
+        }
+
+        if {$type eq "toggle"} {
+            set val [dict get $state $statekey]
+            switch -- $statekey {
+                colors    { set lbl [t theme_colors_enabled] }
+                c256      { set lbl [t theme_256_enabled] }
+                truecolor { set lbl [t theme_truecolor_enabled] }
+            }
+            set txt [expr {$val ? "on" : "off"}]
+            lappend lines [format "  %s %-22s \[%s\]" $mark $lbl $txt]
+            continue
+        }
+
+        set val [dict get $display_state $statekey]
+        if {$val eq ""} {
+            set val_txt [expr {$statekey eq "sel_bg" ? "(reverse)" : "(default)"}]
+        } else {
+            set val_txt $val
+        }
+        set esc [tui-ansi-color $val $is_bg]
+        set swatch [expr {$is_bg ? "${esc}   \033\[0m" : "${esc}###\033\[0m"}]
+        set flag [expr {$previewing ? "~" : " "}]
+        lappend lines [format "  %s%s%-11s %-14s %s" $mark $flag $label $val_txt $swatch]
+    }
+
+    set ::cfg_tui_truecolor $save_true
+    set ::cfg_tui_256colors $save_256
+    return $lines
+}
+
+# ===========================================================================
 # tui.tcl
 # ===========================================================================
 
@@ -3365,7 +4210,7 @@ proc tui-init {} {
     catch { exec stty raw -echo <@stdin }
     chan configure stdin  -blocking 1 -translation binary -buffering none
     chan configure stdout -encoding utf-8 -buffering full
-    puts -nonewline "\033\[?25l\033\[2J\033\[?2004h"
+    puts -nonewline "\033\[?25l[tui-base-attr]\033\[2J\033\[?2004h"
     set _cq [expr {$::cfg_block_cursor_console \
         ? ($::cfg_blink_cursor ? 1 : 2) \
         : ($::cfg_blink_cursor ? 5 : 6)}]
@@ -3375,7 +4220,10 @@ proc tui-init {} {
 }
 
 proc tui-cleanup {} {
-    puts -nonewline "\033\[0 q\033\[?5l\033\[?2004l\033\[?25h\033\[2J\033\[H"
+    # plain \033[0m (not tui-base-attr) so the final clear erases using the
+    # terminal's OWN default colors, not a custom tui_color_fg/bg left active -
+    # otherwise a forced background would still tint the shell after quitting.
+    puts -nonewline "\033\[0m\033\[0 q\033\[?5l\033\[?2004l\033\[?25h\033\[2J\033\[H"
     flush stdout
     if {$::tui_stty ne ""} { catch {exec stty $::tui_stty <@stdin}
     } else                 { catch {exec stty sane <@stdin} }
@@ -3396,12 +4244,22 @@ proc tui-size {} {
 
 proc tui-move {row col} { puts -nonewline "\033\[[expr {$row+1}];[expr {$col+1}]H" }
 
-# Returns ANSI color escape for a named or numeric color.
-# name: color name (black..white, bright_*) or numeric 0-255 (in 256-color mode).
+# Returns ANSI color escape for a named, numeric, or hex color.
+# name: color name (black..white, bright_*), numeric 0-255 (in 256-color mode),
+#       or #RRGGBB / RRGGBB hex (in truecolor mode — bypasses the terminal's own
+#       palette entirely, so the exact RGB shown does not depend on its theme).
 # is_bg: 1 for background, 0 for foreground.  Returns "" for unknown/empty.
 # In 16-color mode: fg=30-37/90-97, bg=40-47/100-107.
 # In 256-color mode (cfg_tui_256colors): fg=38;5;N, bg=48;5;N — brights always distinct.
+# In truecolor mode (cfg_tui_truecolor): fg=38;2;R;G;B, bg=48;2;R;G;B.
 proc tui-ansi-color {name is_bg} {
+    if {$::cfg_tui_truecolor} {
+        set hex [string trimleft $name "#"]
+        if {[regexp {^[0-9A-Fa-f]{6}$} $hex]} {
+            scan $hex "%2x%2x%2x" r g b
+            return "\033\[[expr {$is_bg ? 48 : 38}];2;${r};${g};${b}m"
+        }
+    }
     switch [string tolower [string map {- _ " " _} $name]] {
         black          { set n 0 }
         red            { set n 1 }
@@ -3434,28 +4292,47 @@ proc tui-ansi-color {name is_bg} {
     return "\033\[[expr {$base + 60 + $n - 8}]m"
 }
 
+# Returns the escape for the configured base editor fg/bg (tui_color_fg/bg,
+# _alt in light mode), or "" if neither is set - the terminal's own default
+# colors, unchanged. Re-applied after every full "\033[0m" reset so a custom
+# base color survives resets instead of reverting to the terminal's theme;
+# also used before screen-clearing escapes so erased cells pick it up too
+# (a terminal erases using whatever background is currently active).
+proc tui-base-attr {} {
+    if {!$::cfg_tui_colors} { return "" }
+    set fg [expr {$::cfg_dark_mode ? $::cfg_tui_color_fg : $::cfg_tui_color_fg_alt}]
+    set bg [expr {$::cfg_dark_mode ? $::cfg_tui_color_bg : $::cfg_tui_color_bg_alt}]
+    set esc ""
+    if {$fg ne ""} { append esc [tui-ansi-color $fg 0] }
+    if {$bg ne ""} { append esc [tui-ansi-color $bg 1] }
+    return $esc
+}
+
 proc tui-attr {a} {
     switch $a {
         bold     { puts -nonewline "\033\[1m" }
         heading  {
-            if {$::cfg_tui_colors && $::cfg_tui_col_heading ne ""} {
-                set _c [tui-ansi-color $::cfg_tui_col_heading 0]
+            set _col [expr {$::cfg_dark_mode ? $::cfg_tui_color_heading : $::cfg_tui_color_heading_alt}]
+            if {$::cfg_tui_colors && $_col ne ""} {
+                set _c [tui-ansi-color $_col 0]
                 puts -nonewline "\033\[1m${_c}"
             } else {
                 puts -nonewline "\033\[1m"
             }
         }
         dim-text {
-            if {$::cfg_tui_colors && $::cfg_tui_col_comment ne ""} {
-                set _c [tui-ansi-color $::cfg_tui_col_comment 0]
+            set _col [expr {$::cfg_dark_mode ? $::cfg_tui_color_comment : $::cfg_tui_color_comment_alt}]
+            if {$::cfg_tui_colors && $_col ne ""} {
+                set _c [tui-ansi-color $_col 0]
                 if {$_c ne ""} { puts -nonewline $_c } else { puts -nonewline "\033\[2m" }
             } else {
                 puts -nonewline "\033\[2m"
             }
         }
         markup-line {
-            if {$::cfg_tui_colors && $::cfg_tui_col_markup ne ""} {
-                set _c [tui-ansi-color $::cfg_tui_col_markup 0]
+            set _col [expr {$::cfg_dark_mode ? $::cfg_tui_color_markup : $::cfg_tui_color_markup_alt}]
+            if {$::cfg_tui_colors && $_col ne ""} {
+                set _c [tui-ansi-color $_col 0]
                 if {$_c ne ""} { puts -nonewline $_c }
             }
         }
@@ -3463,15 +4340,15 @@ proc tui-attr {a} {
         underline { puts -nonewline "\033\[4m" }
         reverse  { puts -nonewline "\033\[7m" }
         sel {
-            if {$::cfg_tui_colors && $::cfg_tui_col_sel_bg ne ""} {
-                set _c [tui-ansi-color $::cfg_tui_col_sel_bg 1]
-                if {$_c ne ""} { puts -nonewline "\033\[0m${_c}"; return }
+            if {$::cfg_tui_colors && $::cfg_tui_color_sel_bg ne ""} {
+                set _c [tui-ansi-color $::cfg_tui_color_sel_bg 1]
+                if {$_c ne ""} { puts -nonewline "\033\[0m[tui-base-attr]${_c}"; return }
             }
             # In light mode (DECSCNM active), code 7 double-inverts back to normal appearance.
             # Add underline (code 4) as a mode-independent visible indicator.
             puts -nonewline [expr {$::cfg_dark_mode ? "\033\[7m" : "\033\[7;4m"}]
         }
-        off      { puts -nonewline "\033\[0m" }
+        off      { puts -nonewline "\033\[0m[tui-base-attr]" }
     }
 }
 
@@ -3514,12 +4391,13 @@ proc tui-inline-esc {style in_sel} {
         strikethrough -
         marker        { lappend codes 2 }
     }
-    if {$::cfg_tui_colors && $::cfg_tui_col_markup ne "" && $style ne ""} {
-        set color_esc [tui-ansi-color $::cfg_tui_col_markup 0]
+    set _mcol [expr {$::cfg_dark_mode ? $::cfg_tui_color_markup : $::cfg_tui_color_markup_alt}]
+    if {$::cfg_tui_colors && $_mcol ne "" && $style ne ""} {
+        set color_esc [tui-ansi-color $_mcol 0]
     }
     if {$in_sel} {
-        if {$::cfg_tui_colors && $::cfg_tui_col_sel_bg ne ""} {
-            set sel_esc [tui-ansi-color $::cfg_tui_col_sel_bg 1]
+        if {$::cfg_tui_colors && $::cfg_tui_color_sel_bg ne ""} {
+            set sel_esc [tui-ansi-color $::cfg_tui_color_sel_bg 1]
         } else {
             lappend codes 7
             if {!$::cfg_dark_mode} { lappend codes 4 }
@@ -3545,13 +4423,13 @@ proc tui-render-inline-seg {seg scol spans sf st} {
         set in_sel [expr {$sf >= 0 && $k >= $sf && $k < $st}]
         set esc [tui-inline-esc [lindex $char_style $k] $in_sel]
         if {$esc ne $prev_esc} {
-            if {$prev_esc ne ""} { append result "\033\[0m" }
+            if {$prev_esc ne ""} { append result "\033\[0m[tui-base-attr]" }
             if {$esc ne ""} { append result $esc }
             set prev_esc $esc
         }
         append result [string index $seg $k]
     }
-    if {$prev_esc ne ""} { append result "\033\[0m" }
+    if {$prev_esc ne ""} { append result "\033\[0m[tui-base-attr]" }
     puts -nonewline $result
 }
 
@@ -3562,10 +4440,10 @@ proc tui-fill {row text cols} {
 }
 
 proc tui-bar {row left right cols {center ""}} {
-    if {$::cfg_tui_colors && ($::cfg_tui_col_bar_bg ne "" || $::cfg_tui_col_bar_fg ne "")} {
+    if {$::cfg_tui_colors && ($::cfg_tui_color_bar_bg ne "" || $::cfg_tui_color_bar_fg ne "")} {
         puts -nonewline "\033\[0m"
-        puts -nonewline [tui-ansi-color $::cfg_tui_col_bar_bg 1]
-        puts -nonewline [tui-ansi-color $::cfg_tui_col_bar_fg 0]
+        puts -nonewline [tui-ansi-color $::cfg_tui_color_bar_bg 1]
+        puts -nonewline [tui-ansi-color $::cfg_tui_color_bar_fg 0]
     } else {
         tui-attr reverse
     }
@@ -5788,7 +6666,7 @@ proc tui-editor {filepath {init_state {}}} {
                     # F4: toggle focus between left and right pane
                     set split_focus [expr {$split_focus == 1 ? 2 : 1}]
                     set clear_sel 0
-                } elseif {[string match "F*" $key]} {                          ;# ignore unknown F-keys
+                } elseif {[regexp {^F[0-9]+$} $key]} {                          ;# ignore unknown F-keys
                     set clear_sel 0
                 } elseif {$key eq ""} {                                          ;# timer tick, no key pressed
                     set clear_sel 0
@@ -5922,6 +6800,18 @@ proc tui-config-dialog {rows cols} {
         set max_timer 4
         set max_misc  2
 
+        # Theme tab (src/tui-theme-editor.tcl) is an optional module - every
+        # reference to it below is guarded by $_has_theme so this dialog
+        # falls back to its original two tabs when the module is excluded
+        # from the build (TUI_THEME_EDITOR=no).
+        set _has_theme [expr {[info procs tui-theme-editor-init] ne ""}]
+        set ntabs [expr {$_has_theme ? 3 : 2}]
+        set max_theme 0
+        if {$_has_theme} {
+            set theme_state [tui-theme-editor-init]
+            set max_theme [tui-theme-editor-field-count]
+        }
+
         puts -nonewline "\033\[2J\033\[H"; flush stdout
 
         while 1 {
@@ -5930,8 +6820,15 @@ proc tui-config-dialog {rows cols} {
             set _tab0 [expr {$tab == 0 ? "\033\[7m [t config_tab_timer] \033\[m" : " [t config_tab_timer] "}]
             set _tab1 [expr {$tab == 1 ? "\033\[7m [t config_tab_misc] \033\[m"  : " [t config_tab_misc] "}]
 
+            set _hdr "  Config  $_tab0  $_tab1"
+            if {$_has_theme} {
+                set _tab2 [expr {$tab == 2 ? "\033\[7m [t config_tab_theme] \033\[m" : " [t config_tab_theme] "}]
+                append _hdr "  $_tab2"
+            }
+            append _hdr "   (TAB to switch)"
+
             set _lines {}
-            lappend _lines "  Config  $_tab0  $_tab1   (TAB to switch)"
+            lappend _lines $_hdr
             lappend _lines ""
 
             if {$tab == 0} {
@@ -5946,13 +6843,15 @@ proc tui-config-dialog {rows cols} {
                 set _alrt_mark [expr {$sel == 3 ? ">" : " "}]
                 set _alrt_txt  [expr {$timer_alrt ? "on" : "off"}]
                 lappend _lines "  $_alrt_mark [t timer_alert] \[$_alrt_txt\]"
-            } else {
+            } elseif {$tab == 1} {
                 lappend _lines "  [t autosave_section]"
                 set _aen_mark  [expr {$sel == 0 ? ">" : " "}]
                 set _aen_txt   [expr {$autosave_en ? "on" : "off"}]
                 lappend _lines "  $_aen_mark [t autosave_enabled] \[$_aen_txt\]"
                 set _aint_mark [expr {$sel == 1 ? ">" : " "}]
                 lappend _lines "  $_aint_mark [t autosave_interval] $autosave_int"
+            } else {
+                foreach _l [tui-theme-editor-lines $theme_state $sel] { lappend _lines $_l }
             }
             lappend _lines ""
 
@@ -5962,15 +6861,17 @@ proc tui-config-dialog {rows cols} {
                 puts -nonewline "\033\[K"
             }
 
-            set hint "TAB: switch tab  UP/DOWN: nav  LEFT/RIGHT: adjust  s:save  q:cancel"
+            set hint "TAB: switch tab  UP/DOWN: nav  LEFT/RIGHT: adjust"
+            if {$_has_theme} { append hint "  h:hex" }
+            append hint "  s:save  q:cancel"
             tui-bar [expr {$rows-1}] $hint "" $cols
             flush stdout
 
-            set max_fields [expr {$tab == 0 ? $max_timer : $max_misc}]
+            set max_fields [expr {$tab == 0 ? $max_timer : ($tab == 1 ? $max_misc : $max_theme)}]
             set key [tui-getch]
             switch -- $key {
                 TAB {
-                    set tab [expr {$tab == 0 ? 1 : 0}]
+                    set tab [expr {($tab + 1) % $ntabs}]
                     set sel 0
                     puts -nonewline "\033\[2J"
                 }
@@ -5982,9 +6883,11 @@ proc tui-config-dialog {rows cols} {
                         if {$sel == 1} { set timer_typ [expr {$timer_typ eq "countdown" ? "stopwatch" : "countdown"}] }
                         if {$sel == 2} { set timer_snd  [expr {!$timer_snd}] }
                         if {$sel == 3} { set timer_alrt [expr {!$timer_alrt}] }
-                    } else {
+                    } elseif {$tab == 1} {
                         if {$sel == 0} { set autosave_en [expr {!$autosave_en}] }
                         if {$sel == 1 && $autosave_int > 1} { incr autosave_int -1 }
+                    } else {
+                        set theme_state [tui-theme-editor-key $theme_state $sel LEFT $rows $cols]
                     }
                 }
                 RIGHT {
@@ -5993,9 +6896,11 @@ proc tui-config-dialog {rows cols} {
                         if {$sel == 1} { set timer_typ [expr {$timer_typ eq "countdown" ? "stopwatch" : "countdown"}] }
                         if {$sel == 2} { set timer_snd  [expr {!$timer_snd}] }
                         if {$sel == 3} { set timer_alrt [expr {!$timer_alrt}] }
-                    } else {
+                    } elseif {$tab == 1} {
                         if {$sel == 0} { set autosave_en [expr {!$autosave_en}] }
                         if {$sel == 1 && $autosave_int < 60} { incr autosave_int }
+                    } else {
+                        set theme_state [tui-theme-editor-key $theme_state $sel RIGHT $rows $cols]
                     }
                 }
                 " " {
@@ -6003,8 +6908,20 @@ proc tui-config-dialog {rows cols} {
                         if {$sel == 1} { set timer_typ [expr {$timer_typ eq "countdown" ? "stopwatch" : "countdown"}] }
                         if {$sel == 2} { set timer_snd  [expr {!$timer_snd}] }
                         if {$sel == 3} { set timer_alrt [expr {!$timer_alrt}] }
-                    } else {
+                    } elseif {$tab == 1} {
                         if {$sel == 0} { set autosave_en [expr {!$autosave_en}] }
+                    } else {
+                        set theme_state [tui-theme-editor-key $theme_state $sel " " $rows $cols]
+                    }
+                }
+                h {
+                    if {$tab == 2 && $_has_theme} {
+                        set theme_state [tui-theme-editor-key $theme_state $sel h $rows $cols]
+                    }
+                }
+                ENTER {
+                    if {$tab == 2 && $_has_theme} {
+                        set theme_state [tui-theme-editor-key $theme_state $sel ENTER $rows $cols]
                     }
                 }
                 s {
@@ -6014,6 +6931,7 @@ proc tui-config-dialog {rows cols} {
                     set ::cfg_timer_alert     $timer_alrt
                     set ::cfg_autosave_enabled  $autosave_en
                     set ::cfg_autosave_interval $autosave_int
+                    if {$_has_theme} { tui-theme-editor-apply $theme_state }
                     ini-save
                     break
                 }

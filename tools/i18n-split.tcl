@@ -10,7 +10,7 @@
 
 set buildpaths {
     src/state.tcl src/config.tcl src/common.tcl src/analysis.tcl
-    src/tui.tcl src/main-cli.tcl src/boot-cli.tcl
+    src/tui-theme-editor.tcl src/tui.tcl src/main-cli.tcl src/boot-cli.tcl
 }
 set hay ""
 foreach f $buildpaths {

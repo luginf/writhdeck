@@ -16,6 +16,9 @@
 #   make jimtcl JIM_ANALYSIS_TOOLS=yes                # writhdeck-jim.tcl: include analysis tools (off by default)
 #   make SUBDIRS_NAV=no                               # writhdeck.tcl/writhdeck-cli.tcl: omit subfolder navigation
 #   make mini MINI_SUBDIRS_NAV=yes                    # writhdeck-mini.tcl: include subfolder navigation (off by default)
+#   make TUI_THEME_EDITOR=no                          # writhdeck.tcl/writhdeck-cli.tcl: omit TUI theme editor (3rd tab in tui-config-dialog)
+#   make mini MINI_TUI_THEME_EDITOR=yes               # writhdeck-mini.tcl: include TUI theme editor (off by default)
+#   make jimtcl JIM_TUI_THEME_EDITOR=yes              # writhdeck-jim.tcl: include TUI theme editor (off by default)
 #   make dos                                          # writhdeck-dos.tcl: JimTcl build with FreeDOS/NANSI.SYS display shim (see ../writhdeck-dos/NOTES.md)
 #   make selfx                                         # writhdeck-selfx.tcl: self-extracting zlib build (~110 KB vs ~470 KB), Tcl/Tk 8.6+
 #   make reconcile-tool                               # writhdeck-reconcile.tcl: standalone tool to merge two .writhdeck.json files
@@ -88,11 +91,23 @@ SUBDIRS_SRC      := $(if $(filter yes,$(SUBDIRS_NAV)),src/subdirs.tcl,)
 MINI_SUBDIRS_SRC := $(if $(filter yes,$(MINI_SUBDIRS_NAV)),src/subdirs.tcl,)
 JIM_SUBDIRS_SRC  := $(if $(filter yes,$(JIM_SUBDIRS_NAV)),src/subdirs.tcl,)
 
-GUI_SRCS  := src/state.tcl src/config.tcl $(GUI_SCHEME_FILES) src/common.tcl $(ANALYSIS_SRC) $(SUBDIRS_SRC) $(GUI_TOC_PANEL_SRC) $(GUI_SPLIT_SRC) $(GUI_CONFIG_SRC) $(GUI_RECONCILE_SRC) src/gui.tcl src/tui.tcl src/main.tcl
+# TUI theme editor (pick tui_color_* dark/light values and the
+# colors/256colors/truecolor toggles from a 3rd "Theme" tab in
+# tui-config-dialog, instead of hand-editing the INI): one all-or-nothing
+# module, src/tui-theme-editor.tcl. Same default pattern as analysis/subdirs:
+# on for writhdeck.tcl/writhdeck-cli.tcl, off for writhdeck-mini.tcl/writhdeck-jim.tcl.
+TUI_THEME_EDITOR      ?= yes
+MINI_TUI_THEME_EDITOR ?= no
+JIM_TUI_THEME_EDITOR  ?= no
+TUI_THEME_SRC      := $(if $(filter yes,$(TUI_THEME_EDITOR)),src/tui-theme-editor.tcl,)
+MINI_TUI_THEME_SRC := $(if $(filter yes,$(MINI_TUI_THEME_EDITOR)),src/tui-theme-editor.tcl,)
+JIM_TUI_THEME_SRC  := $(if $(filter yes,$(JIM_TUI_THEME_EDITOR)),src/tui-theme-editor.tcl,)
+
+GUI_SRCS  := src/state.tcl src/config.tcl $(GUI_SCHEME_FILES) src/common.tcl $(ANALYSIS_SRC) $(SUBDIRS_SRC) $(TUI_THEME_SRC) $(GUI_TOC_PANEL_SRC) $(GUI_SPLIT_SRC) $(GUI_CONFIG_SRC) $(GUI_RECONCILE_SRC) src/gui.tcl src/tui.tcl src/main.tcl
 MINI_SCHEME_FILES := $(patsubst %,src/schemes/%.tcl,$(AVAILABLE_SCHEMES))
-CLI_SRCS  := src/state.tcl src/config.tcl $(CLI_SCHEME_FILES) src/common.tcl $(ANALYSIS_SRC) $(SUBDIRS_SRC) src/tui.tcl src/main-cli.tcl
-JIM_SRCS  := src/compat-jim.tcl src/state.tcl src/config.tcl $(CLI_SCHEME_FILES) src/common.tcl $(JIM_ANALYSIS_SRC) $(JIM_SUBDIRS_SRC) src/tui.tcl src/main-cli.tcl
-DOS_SRCS  := src/compat-jim.tcl src/compat-dos.tcl src/state.tcl src/config.tcl $(CLI_SCHEME_FILES) src/common.tcl $(JIM_ANALYSIS_SRC) $(JIM_SUBDIRS_SRC) src/tui.tcl src/main-cli.tcl
+CLI_SRCS  := src/state.tcl src/config.tcl $(CLI_SCHEME_FILES) src/common.tcl $(ANALYSIS_SRC) $(SUBDIRS_SRC) $(TUI_THEME_SRC) src/tui.tcl src/main-cli.tcl
+JIM_SRCS  := src/compat-jim.tcl src/state.tcl src/config.tcl $(CLI_SCHEME_FILES) src/common.tcl $(JIM_ANALYSIS_SRC) $(JIM_SUBDIRS_SRC) $(JIM_TUI_THEME_SRC) src/tui.tcl src/main-cli.tcl
+DOS_SRCS  := src/compat-jim.tcl src/compat-dos.tcl src/state.tcl src/config.tcl $(CLI_SCHEME_FILES) src/common.tcl $(JIM_ANALYSIS_SRC) $(JIM_SUBDIRS_SRC) $(JIM_TUI_THEME_SRC) src/tui.tcl src/main-cli.tcl
 
 COMPACT_SCRIPT := tools/tcl-compact.tcl
 
@@ -132,6 +147,7 @@ writhdeck.tcl: src/boot.tcl $(GUI_SRCS) $(GUI_I18N_FILES) Makefile
 	@cat src/common.tcl >> $@
 	@for f in $(ANALYSIS_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "analysis.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
 	@for f in $(SUBDIRS_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "subdirs.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
+	@for f in $(TUI_THEME_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "tui-theme-editor.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
 	@for f in $(GUI_TOC_PANEL_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "gui-toc-panel.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
 	@for f in $(GUI_SPLIT_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "gui-split.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
 	@for f in $(GUI_CONFIG_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "gui-config.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
@@ -160,6 +176,7 @@ writhdeck-cli.tcl: src/boot-cli.tcl $(CLI_SRCS) $(CLI_I18N_FILES) Makefile
 	@cat src/common.tcl >> $@
 	@for f in $(ANALYSIS_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "analysis.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
 	@for f in $(SUBDIRS_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "subdirs.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
+	@for f in $(TUI_THEME_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "tui-theme-editor.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
 	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "tui.tcl" "$(SEP)" >> $@
 	@$(DOS_FILTER) src/tui.tcl >> $@
 	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "main-cli.tcl" "$(SEP)" >> $@
@@ -223,6 +240,7 @@ writhdeck-jim.tcl: src/boot-jim.tcl $(JIM_SRCS) $(CLI_I18N_FILES) Makefile
 	@cat src/common.tcl >> $@
 	@for f in $(JIM_ANALYSIS_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "analysis.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
 	@for f in $(JIM_SUBDIRS_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "subdirs.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
+	@for f in $(JIM_TUI_THEME_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "tui-theme-editor.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
 	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "tui.tcl" "$(SEP)" >> $@
 	@$(DOS_FILTER) src/tui.tcl >> $@
 	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "main-cli.tcl" "$(SEP)" >> $@
@@ -253,6 +271,7 @@ writhdeck-dos.tcl: src/boot-jim.tcl $(DOS_SRCS) $(CLI_I18N_FILES) Makefile
 	@cat src/common.tcl >> $@
 	@for f in $(JIM_ANALYSIS_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "analysis.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
 	@for f in $(JIM_SUBDIRS_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "subdirs.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
+	@for f in $(JIM_TUI_THEME_SRC); do printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "tui-theme-editor.tcl" "$(SEP)" >> $@; cat $$f >> $@; done
 	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "tui.tcl" "$(SEP)" >> $@
 	@$(DOS_FILTER) src/tui.tcl >> $@
 	@printf '\n# %s\n# %s\n# %s\n' "$(SEP)" "main-cli.tcl" "$(SEP)" >> $@
@@ -283,7 +302,7 @@ writhdeck-selfx.tcl: writhdeck.tcl $(COMPACT_SCRIPT) tools/make-selfx.tcl
 mini: writhdeck-mini.tcl
 
 writhdeck-mini.tcl: src/boot.tcl src/state.tcl src/config.tcl $(MINI_SCHEME_FILES) \
-                    src/i18n/en.tcl src/common.tcl $(MINI_ANALYSIS_SRC) $(MINI_SUBDIRS_SRC) \
+                    src/i18n/en.tcl src/common.tcl $(MINI_ANALYSIS_SRC) $(MINI_SUBDIRS_SRC) $(MINI_TUI_THEME_SRC) \
                     $(MINI_GUI_TOC_PANEL_SRC) $(MINI_GUI_SPLIT_SRC) $(MINI_GUI_RECONCILE_SRC) src/gui.tcl src/tui.tcl src/main.tcl \
                     $(COMPACT_SCRIPT) Makefile
 	@rm -f writhdeck-mini.tcl writhdeck-mini-raw.tcl
@@ -294,6 +313,7 @@ writhdeck-mini.tcl: src/boot.tcl src/state.tcl src/config.tcl $(MINI_SCHEME_FILE
 	@cat src/i18n/en.tcl src/common.tcl >> writhdeck-mini-raw.tcl
 	@for f in $(MINI_ANALYSIS_SRC); do cat $$f >> writhdeck-mini-raw.tcl; done
 	@for f in $(MINI_SUBDIRS_SRC); do cat $$f >> writhdeck-mini-raw.tcl; done
+	@for f in $(MINI_TUI_THEME_SRC); do cat $$f >> writhdeck-mini-raw.tcl; done
 	@for f in $(MINI_GUI_TOC_PANEL_SRC); do cat $$f >> writhdeck-mini-raw.tcl; done
 	@for f in $(MINI_GUI_SPLIT_SRC); do cat $$f >> writhdeck-mini-raw.tcl; done
 	@for f in $(MINI_GUI_RECONCILE_SRC); do cat $$f >> writhdeck-mini-raw.tcl; done
@@ -303,7 +323,7 @@ writhdeck-mini.tcl: src/boot.tcl src/state.tcl src/config.tcl $(MINI_SCHEME_FILE
 	@tclsh $(COMPACT_SCRIPT) writhdeck-mini-raw.tcl writhdeck-mini.tcl
 	@rm writhdeck-mini-raw.tcl
 	@chmod +x writhdeck-mini.tcl
-	@echo "Built writhdeck-mini.tcl (GUI+TUI compact, en only, no config dialog$(if $(MINI_ANALYSIS_SRC), + analysis tools,)$(if $(MINI_SUBDIRS_SRC), + subdir nav,))"
+	@echo "Built writhdeck-mini.tcl (GUI+TUI compact, en only, no config dialog$(if $(MINI_ANALYSIS_SRC), + analysis tools,)$(if $(MINI_SUBDIRS_SRC), + subdir nav,)$(if $(MINI_TUI_THEME_SRC), + TUI theme editor,))"
 
 clean:
 	rm -f writhdeck.tcl writhdeck-cli.tcl writhdeck-compact.tcl writhdeck-cli-compact.tcl writhdeck-jim.tcl writhdeck-dos.tcl writhdeck-sfx writhdeck-mini.tcl writhdeck-mini-raw.tcl writhdeck-selfx.tcl writhdeck-selfx-raw.tcl writhdeck-reconcile.tcl

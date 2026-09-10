@@ -13,7 +13,7 @@ proc tui-init {} {
     catch { exec stty raw -echo <@stdin }
     chan configure stdin  -blocking 1 -translation binary -buffering none
     chan configure stdout -encoding utf-8 -buffering full
-    puts -nonewline "\033\[?25l\033\[2J\033\[?2004h"
+    puts -nonewline "\033\[?25l[tui-base-attr]\033\[2J\033\[?2004h"
     set _cq [expr {$::cfg_block_cursor_console \
         ? ($::cfg_blink_cursor ? 1 : 2) \
         : ($::cfg_blink_cursor ? 5 : 6)}]
@@ -23,7 +23,10 @@ proc tui-init {} {
 }
 
 proc tui-cleanup {} {
-    puts -nonewline "\033\[0 q\033\[?5l\033\[?2004l\033\[?25h\033\[2J\033\[H"
+    # plain \033[0m (not tui-base-attr) so the final clear erases using the
+    # terminal's OWN default colors, not a custom tui_color_fg/bg left active -
+    # otherwise a forced background would still tint the shell after quitting.
+    puts -nonewline "\033\[0m\033\[0 q\033\[?5l\033\[?2004l\033\[?25h\033\[2J\033\[H"
     flush stdout
     if {$::tui_stty ne ""} { catch {exec stty $::tui_stty <@stdin}
     } else                 { catch {exec stty sane <@stdin} }
@@ -44,12 +47,22 @@ proc tui-size {} {
 
 proc tui-move {row col} { puts -nonewline "\033\[[expr {$row+1}];[expr {$col+1}]H" }
 
-# Returns ANSI color escape for a named or numeric color.
-# name: color name (black..white, bright_*) or numeric 0-255 (in 256-color mode).
+# Returns ANSI color escape for a named, numeric, or hex color.
+# name: color name (black..white, bright_*), numeric 0-255 (in 256-color mode),
+#       or #RRGGBB / RRGGBB hex (in truecolor mode — bypasses the terminal's own
+#       palette entirely, so the exact RGB shown does not depend on its theme).
 # is_bg: 1 for background, 0 for foreground.  Returns "" for unknown/empty.
 # In 16-color mode: fg=30-37/90-97, bg=40-47/100-107.
 # In 256-color mode (cfg_tui_256colors): fg=38;5;N, bg=48;5;N — brights always distinct.
+# In truecolor mode (cfg_tui_truecolor): fg=38;2;R;G;B, bg=48;2;R;G;B.
 proc tui-ansi-color {name is_bg} {
+    if {$::cfg_tui_truecolor} {
+        set hex [string trimleft $name "#"]
+        if {[regexp {^[0-9A-Fa-f]{6}$} $hex]} {
+            scan $hex "%2x%2x%2x" r g b
+            return "\033\[[expr {$is_bg ? 48 : 38}];2;${r};${g};${b}m"
+        }
+    }
     switch [string tolower [string map {- _ " " _} $name]] {
         black          { set n 0 }
         red            { set n 1 }
@@ -82,28 +95,47 @@ proc tui-ansi-color {name is_bg} {
     return "\033\[[expr {$base + 60 + $n - 8}]m"
 }
 
+# Returns the escape for the configured base editor fg/bg (tui_color_fg/bg,
+# _alt in light mode), or "" if neither is set - the terminal's own default
+# colors, unchanged. Re-applied after every full "\033[0m" reset so a custom
+# base color survives resets instead of reverting to the terminal's theme;
+# also used before screen-clearing escapes so erased cells pick it up too
+# (a terminal erases using whatever background is currently active).
+proc tui-base-attr {} {
+    if {!$::cfg_tui_colors} { return "" }
+    set fg [expr {$::cfg_dark_mode ? $::cfg_tui_color_fg : $::cfg_tui_color_fg_alt}]
+    set bg [expr {$::cfg_dark_mode ? $::cfg_tui_color_bg : $::cfg_tui_color_bg_alt}]
+    set esc ""
+    if {$fg ne ""} { append esc [tui-ansi-color $fg 0] }
+    if {$bg ne ""} { append esc [tui-ansi-color $bg 1] }
+    return $esc
+}
+
 proc tui-attr {a} {
     switch $a {
         bold     { puts -nonewline "\033\[1m" }
         heading  {
-            if {$::cfg_tui_colors && $::cfg_tui_col_heading ne ""} {
-                set _c [tui-ansi-color $::cfg_tui_col_heading 0]
+            set _col [expr {$::cfg_dark_mode ? $::cfg_tui_color_heading : $::cfg_tui_color_heading_alt}]
+            if {$::cfg_tui_colors && $_col ne ""} {
+                set _c [tui-ansi-color $_col 0]
                 puts -nonewline "\033\[1m${_c}"
             } else {
                 puts -nonewline "\033\[1m"
             }
         }
         dim-text {
-            if {$::cfg_tui_colors && $::cfg_tui_col_comment ne ""} {
-                set _c [tui-ansi-color $::cfg_tui_col_comment 0]
+            set _col [expr {$::cfg_dark_mode ? $::cfg_tui_color_comment : $::cfg_tui_color_comment_alt}]
+            if {$::cfg_tui_colors && $_col ne ""} {
+                set _c [tui-ansi-color $_col 0]
                 if {$_c ne ""} { puts -nonewline $_c } else { puts -nonewline "\033\[2m" }
             } else {
                 puts -nonewline "\033\[2m"
             }
         }
         markup-line {
-            if {$::cfg_tui_colors && $::cfg_tui_col_markup ne ""} {
-                set _c [tui-ansi-color $::cfg_tui_col_markup 0]
+            set _col [expr {$::cfg_dark_mode ? $::cfg_tui_color_markup : $::cfg_tui_color_markup_alt}]
+            if {$::cfg_tui_colors && $_col ne ""} {
+                set _c [tui-ansi-color $_col 0]
                 if {$_c ne ""} { puts -nonewline $_c }
             }
         }
@@ -111,15 +143,15 @@ proc tui-attr {a} {
         underline { puts -nonewline "\033\[4m" }
         reverse  { puts -nonewline "\033\[7m" }
         sel {
-            if {$::cfg_tui_colors && $::cfg_tui_col_sel_bg ne ""} {
-                set _c [tui-ansi-color $::cfg_tui_col_sel_bg 1]
-                if {$_c ne ""} { puts -nonewline "\033\[0m${_c}"; return }
+            if {$::cfg_tui_colors && $::cfg_tui_color_sel_bg ne ""} {
+                set _c [tui-ansi-color $::cfg_tui_color_sel_bg 1]
+                if {$_c ne ""} { puts -nonewline "\033\[0m[tui-base-attr]${_c}"; return }
             }
             # In light mode (DECSCNM active), code 7 double-inverts back to normal appearance.
             # Add underline (code 4) as a mode-independent visible indicator.
             puts -nonewline [expr {$::cfg_dark_mode ? "\033\[7m" : "\033\[7;4m"}]
         }
-        off      { puts -nonewline "\033\[0m" }
+        off      { puts -nonewline "\033\[0m[tui-base-attr]" }
     }
 }
 
@@ -162,12 +194,13 @@ proc tui-inline-esc {style in_sel} {
         strikethrough -
         marker        { lappend codes 2 }
     }
-    if {$::cfg_tui_colors && $::cfg_tui_col_markup ne "" && $style ne ""} {
-        set color_esc [tui-ansi-color $::cfg_tui_col_markup 0]
+    set _mcol [expr {$::cfg_dark_mode ? $::cfg_tui_color_markup : $::cfg_tui_color_markup_alt}]
+    if {$::cfg_tui_colors && $_mcol ne "" && $style ne ""} {
+        set color_esc [tui-ansi-color $_mcol 0]
     }
     if {$in_sel} {
-        if {$::cfg_tui_colors && $::cfg_tui_col_sel_bg ne ""} {
-            set sel_esc [tui-ansi-color $::cfg_tui_col_sel_bg 1]
+        if {$::cfg_tui_colors && $::cfg_tui_color_sel_bg ne ""} {
+            set sel_esc [tui-ansi-color $::cfg_tui_color_sel_bg 1]
         } else {
             lappend codes 7
             if {!$::cfg_dark_mode} { lappend codes 4 }
@@ -193,13 +226,13 @@ proc tui-render-inline-seg {seg scol spans sf st} {
         set in_sel [expr {$sf >= 0 && $k >= $sf && $k < $st}]
         set esc [tui-inline-esc [lindex $char_style $k] $in_sel]
         if {$esc ne $prev_esc} {
-            if {$prev_esc ne ""} { append result "\033\[0m" }
+            if {$prev_esc ne ""} { append result "\033\[0m[tui-base-attr]" }
             if {$esc ne ""} { append result $esc }
             set prev_esc $esc
         }
         append result [string index $seg $k]
     }
-    if {$prev_esc ne ""} { append result "\033\[0m" }
+    if {$prev_esc ne ""} { append result "\033\[0m[tui-base-attr]" }
     puts -nonewline $result
 }
 
@@ -210,10 +243,10 @@ proc tui-fill {row text cols} {
 }
 
 proc tui-bar {row left right cols {center ""}} {
-    if {$::cfg_tui_colors && ($::cfg_tui_col_bar_bg ne "" || $::cfg_tui_col_bar_fg ne "")} {
+    if {$::cfg_tui_colors && ($::cfg_tui_color_bar_bg ne "" || $::cfg_tui_color_bar_fg ne "")} {
         puts -nonewline "\033\[0m"
-        puts -nonewline [tui-ansi-color $::cfg_tui_col_bar_bg 1]
-        puts -nonewline [tui-ansi-color $::cfg_tui_col_bar_fg 0]
+        puts -nonewline [tui-ansi-color $::cfg_tui_color_bar_bg 1]
+        puts -nonewline [tui-ansi-color $::cfg_tui_color_bar_fg 0]
     } else {
         tui-attr reverse
     }
@@ -2470,7 +2503,7 @@ proc tui-editor {filepath {init_state {}}} {
                     # F4: toggle focus between left and right pane
                     set split_focus [expr {$split_focus == 1 ? 2 : 1}]
                     set clear_sel 0
-                } elseif {[string match "F*" $key]} {                          ;# ignore unknown F-keys
+                } elseif {[regexp {^F[0-9]+$} $key]} {                          ;# ignore unknown F-keys
                     set clear_sel 0
                 } elseif {$key eq ""} {                                          ;# timer tick, no key pressed
                     set clear_sel 0
@@ -2604,6 +2637,18 @@ proc tui-config-dialog {rows cols} {
         set max_timer 4
         set max_misc  2
 
+        # Theme tab (src/tui-theme-editor.tcl) is an optional module - every
+        # reference to it below is guarded by $_has_theme so this dialog
+        # falls back to its original two tabs when the module is excluded
+        # from the build (TUI_THEME_EDITOR=no).
+        set _has_theme [expr {[info procs tui-theme-editor-init] ne ""}]
+        set ntabs [expr {$_has_theme ? 3 : 2}]
+        set max_theme 0
+        if {$_has_theme} {
+            set theme_state [tui-theme-editor-init]
+            set max_theme [tui-theme-editor-field-count]
+        }
+
         puts -nonewline "\033\[2J\033\[H"; flush stdout
 
         while 1 {
@@ -2612,8 +2657,15 @@ proc tui-config-dialog {rows cols} {
             set _tab0 [expr {$tab == 0 ? "\033\[7m [t config_tab_timer] \033\[m" : " [t config_tab_timer] "}]
             set _tab1 [expr {$tab == 1 ? "\033\[7m [t config_tab_misc] \033\[m"  : " [t config_tab_misc] "}]
 
+            set _hdr "  Config  $_tab0  $_tab1"
+            if {$_has_theme} {
+                set _tab2 [expr {$tab == 2 ? "\033\[7m [t config_tab_theme] \033\[m" : " [t config_tab_theme] "}]
+                append _hdr "  $_tab2"
+            }
+            append _hdr "   (TAB to switch)"
+
             set _lines {}
-            lappend _lines "  Config  $_tab0  $_tab1   (TAB to switch)"
+            lappend _lines $_hdr
             lappend _lines ""
 
             if {$tab == 0} {
@@ -2628,13 +2680,15 @@ proc tui-config-dialog {rows cols} {
                 set _alrt_mark [expr {$sel == 3 ? ">" : " "}]
                 set _alrt_txt  [expr {$timer_alrt ? "on" : "off"}]
                 lappend _lines "  $_alrt_mark [t timer_alert] \[$_alrt_txt\]"
-            } else {
+            } elseif {$tab == 1} {
                 lappend _lines "  [t autosave_section]"
                 set _aen_mark  [expr {$sel == 0 ? ">" : " "}]
                 set _aen_txt   [expr {$autosave_en ? "on" : "off"}]
                 lappend _lines "  $_aen_mark [t autosave_enabled] \[$_aen_txt\]"
                 set _aint_mark [expr {$sel == 1 ? ">" : " "}]
                 lappend _lines "  $_aint_mark [t autosave_interval] $autosave_int"
+            } else {
+                foreach _l [tui-theme-editor-lines $theme_state $sel] { lappend _lines $_l }
             }
             lappend _lines ""
 
@@ -2644,15 +2698,17 @@ proc tui-config-dialog {rows cols} {
                 puts -nonewline "\033\[K"
             }
 
-            set hint "TAB: switch tab  UP/DOWN: nav  LEFT/RIGHT: adjust  s:save  q:cancel"
+            set hint "TAB: switch tab  UP/DOWN: nav  LEFT/RIGHT: adjust"
+            if {$_has_theme} { append hint "  h:hex" }
+            append hint "  s:save  q:cancel"
             tui-bar [expr {$rows-1}] $hint "" $cols
             flush stdout
 
-            set max_fields [expr {$tab == 0 ? $max_timer : $max_misc}]
+            set max_fields [expr {$tab == 0 ? $max_timer : ($tab == 1 ? $max_misc : $max_theme)}]
             set key [tui-getch]
             switch -- $key {
                 TAB {
-                    set tab [expr {$tab == 0 ? 1 : 0}]
+                    set tab [expr {($tab + 1) % $ntabs}]
                     set sel 0
                     puts -nonewline "\033\[2J"
                 }
@@ -2664,9 +2720,11 @@ proc tui-config-dialog {rows cols} {
                         if {$sel == 1} { set timer_typ [expr {$timer_typ eq "countdown" ? "stopwatch" : "countdown"}] }
                         if {$sel == 2} { set timer_snd  [expr {!$timer_snd}] }
                         if {$sel == 3} { set timer_alrt [expr {!$timer_alrt}] }
-                    } else {
+                    } elseif {$tab == 1} {
                         if {$sel == 0} { set autosave_en [expr {!$autosave_en}] }
                         if {$sel == 1 && $autosave_int > 1} { incr autosave_int -1 }
+                    } else {
+                        set theme_state [tui-theme-editor-key $theme_state $sel LEFT $rows $cols]
                     }
                 }
                 RIGHT {
@@ -2675,9 +2733,11 @@ proc tui-config-dialog {rows cols} {
                         if {$sel == 1} { set timer_typ [expr {$timer_typ eq "countdown" ? "stopwatch" : "countdown"}] }
                         if {$sel == 2} { set timer_snd  [expr {!$timer_snd}] }
                         if {$sel == 3} { set timer_alrt [expr {!$timer_alrt}] }
-                    } else {
+                    } elseif {$tab == 1} {
                         if {$sel == 0} { set autosave_en [expr {!$autosave_en}] }
                         if {$sel == 1 && $autosave_int < 60} { incr autosave_int }
+                    } else {
+                        set theme_state [tui-theme-editor-key $theme_state $sel RIGHT $rows $cols]
                     }
                 }
                 " " {
@@ -2685,8 +2745,20 @@ proc tui-config-dialog {rows cols} {
                         if {$sel == 1} { set timer_typ [expr {$timer_typ eq "countdown" ? "stopwatch" : "countdown"}] }
                         if {$sel == 2} { set timer_snd  [expr {!$timer_snd}] }
                         if {$sel == 3} { set timer_alrt [expr {!$timer_alrt}] }
-                    } else {
+                    } elseif {$tab == 1} {
                         if {$sel == 0} { set autosave_en [expr {!$autosave_en}] }
+                    } else {
+                        set theme_state [tui-theme-editor-key $theme_state $sel " " $rows $cols]
+                    }
+                }
+                h {
+                    if {$tab == 2 && $_has_theme} {
+                        set theme_state [tui-theme-editor-key $theme_state $sel h $rows $cols]
+                    }
+                }
+                ENTER {
+                    if {$tab == 2 && $_has_theme} {
+                        set theme_state [tui-theme-editor-key $theme_state $sel ENTER $rows $cols]
                     }
                 }
                 s {
@@ -2696,6 +2768,7 @@ proc tui-config-dialog {rows cols} {
                     set ::cfg_timer_alert     $timer_alrt
                     set ::cfg_autosave_enabled  $autosave_en
                     set ::cfg_autosave_interval $autosave_int
+                    if {$_has_theme} { tui-theme-editor-apply $theme_state }
                     ini-save
                     break
                 }

@@ -12,6 +12,7 @@ Source modules listed in **Generated file structure** above. Build via `Makefile
 - `make GUI_RECONCILE=no` — omit the `--reconcile fileA fileB` state-merge dialog from `writhdeck.tcl` (excludes `src/gui-reconcile.tcl`); `make mini MINI_GUI_RECONCILE=yes` adds it to the mini build (off by default there, like analysis/subdirs)
 - `make reconcile-tool` — generate `writhdeck-reconcile.tcl`, a standalone GUI-only tool that does nothing but the `--reconcile` merge (see below); override languages with `RECONCILE_LANGUAGES="en fr de"` (default `en fr`)
 - `make ANALYSIS_TOOLS=no` — omit analysis tools (structure outline, word occurrences, repetitions; `src/analysis.tcl`) from `writhdeck.tcl`/`writhdeck-cli.tcl` (on by default); `make mini MINI_ANALYSIS_TOOLS=yes` / `make jimtcl JIM_ANALYSIS_TOOLS=yes` add them to those targets (off by default)
+- `make TUI_THEME_EDITOR=no` — omit the TUI theme editor (3rd "Theme" tab in `tui-config-dialog`, `src/tui-theme-editor.tcl`) from `writhdeck.tcl`/`writhdeck-cli.tcl` (on by default; the dialog falls back to its original two tabs); `make mini MINI_TUI_THEME_EDITOR=yes` / `make jimtcl JIM_TUI_THEME_EDITOR=yes` add it to those targets (off by default)
 - `make compact` — generate `writhdeck-compact.tcl` + `writhdeck-cli-compact.tcl` (stripped, ~-20 to -25%)
 - `make compact-cli` — generate `writhdeck-cli-compact.tcl` only
 - `make jimtcl` — generate `writhdeck-jim.tcl` (JimTcl-compatible TUI build, see below)

@@ -102,25 +102,73 @@ proc merge-singular-plural {counts} {
     return $merged
 }
 
-proc get-word-occurrences {fpath} {
+# Counts word occurrences in a chunk of text, merges singular/plural, and
+# returns a list of {word count} pairs sorted by count descending. Shared by
+# get-word-occurrences (whole file) and get-chapter-occurrences (one chapter
+# at a time).
+proc word-occurrences-count {content} {
     set counts [dict create]
-    if {[catch {
-        set fh [open $fpath r]; chan configure $fh -encoding utf-8
-        set content [read $fh]
-        close $fh
-        set content [analysis-strip-comments $content]
-        foreach word [regexp -all -inline {\w+} [string tolower $content]] {
-            if {[string length $word] > 2} {
-                dict incr counts $word
-            }
+    foreach word [regexp -all -inline {\w+} [string tolower $content]] {
+        if {[string length $word] > 2} {
+            dict incr counts $word
         }
-    }]} {
-        return [list]
     }
     set counts [merge-singular-plural $counts]
     set result {}
     foreach word [lsort -command [list _cmp_word_count $counts] [dict keys $counts]] {
         lappend result [list $word [dict get $counts $word]]
+    }
+    return $result
+}
+
+proc get-word-occurrences {fpath} {
+    if {[catch {
+        set fh [open $fpath r]; chan configure $fh -encoding utf-8
+        set content [read $fh]
+        close $fh
+    }]} {
+        return [list]
+    }
+    return [word-occurrences-count [analysis-strip-comments $content]]
+}
+
+# Splits the file into chapters the same way analyse-structure does (content
+# before the first heading, then one chunk per heading), and runs
+# word-occurrences-count on each chunk's text. Returns a list of
+# {title level word_data} triples, skipping only the leading untitled chunk
+# when it has no words (same rule as analyse-data).
+proc get-chapter-occurrences {fpath} {
+    if {[catch {
+        set fh [open $fpath r]; chan configure $fh -encoding utf-8
+        set content [read $fh]
+        close $fh
+    }]} {
+        return [list]
+    }
+    set content [analysis-strip-comments $content]
+
+    set chapters {}
+    set cur_title ""
+    set cur_level 0
+    set cur_lines {}
+    foreach line [split $content "\n"] {
+        set hl [heading-level $line]
+        if {$hl ne ""} {
+            lappend chapters [list $cur_title $cur_level [join $cur_lines "\n"]]
+            lassign $hl cur_title cur_level
+            set cur_lines {}
+        } else {
+            lappend cur_lines $line
+        }
+    }
+    lappend chapters [list $cur_title $cur_level [join $cur_lines "\n"]]
+
+    set result {}
+    foreach ch $chapters {
+        lassign $ch title level chtext
+        set wd [word-occurrences-count $chtext]
+        if {[llength $wd] == 0 && $title eq ""} continue
+        lappend result [list $title $level $wd]
     }
     return $result
 }
@@ -170,10 +218,14 @@ proc find-repetitions {fpath} {
     set occurrences {}
     set index 0
     set line_no 1
+    array set line_rank {}
     foreach line [split $content "\n"] {
         foreach word [regexp -all -inline {\w+} [string tolower $line]] {
             if {[string length $word] > 2 && [lsearch -exact $stop $word] < 0} {
-                lappend occurrences [list $word [repetition-lemma $word] $line_no $index]
+                set rank_key "$line_no,$word"
+                if {![info exists line_rank($rank_key)]} { set line_rank($rank_key) 0 }
+                incr line_rank($rank_key)
+                lappend occurrences [list $word [repetition-lemma $word] $line_no $index $line_rank($rank_key)]
             }
             incr index
         }
@@ -182,18 +234,18 @@ proc find-repetitions {fpath} {
 
     set by_lemma [dict create]
     foreach occ $occurrences {
-        lassign $occ word lemma line idx
+        lassign $occ word lemma line idx rank
         dict lappend by_lemma $lemma $occ
     }
     set level1 {}
     foreach lemma [dict keys $by_lemma] {
         set occs [dict get $by_lemma $lemma]
         for {set i 1} {$i < [llength $occs]} {incr i} {
-            lassign [lindex $occs [expr {$i-1}]] word1 lemma1 line1 idx1
-            lassign [lindex $occs $i]              word2 lemma2 line2 idx2
+            lassign [lindex $occs [expr {$i-1}]] word1 lemma1 line1 idx1 rank1
+            lassign [lindex $occs $i]              word2 lemma2 line2 idx2 rank2
             set gap [expr {$idx2 - $idx1}]
             if {$gap <= $scope} {
-                lappend level1 [list $word1 $line1 $word2 $line2 $gap]
+                lappend level1 [list $word1 $line1 $word2 $line2 $gap $rank1 $rank2]
             }
         }
     }
@@ -203,21 +255,21 @@ proc find-repetitions {fpath} {
     if {$::cfg_repetition_hidden} {
         set long_occs {}
         foreach occ $occurrences {
-            lassign $occ word lemma line idx
+            lassign $occ word lemma line idx rank
             if {[string length $word] >= $min_len} {
                 lappend long_occs $occ
             }
         }
         set n [llength $long_occs]
         for {set i 0} {$i < $n} {incr i} {
-            lassign [lindex $long_occs $i] wordA lemmaA lineA idxA
+            lassign [lindex $long_occs $i] wordA lemmaA lineA idxA rankA
             for {set j [expr {$i+1}]} {$j < $n} {incr j} {
-                lassign [lindex $long_occs $j] wordB lemmaB lineB idxB
+                lassign [lindex $long_occs $j] wordB lemmaB lineB idxB rankB
                 set gap [expr {$idxB - $idxA}]
                 if {$gap > $scope} break
                 if {$lemmaA eq $lemmaB} continue
                 if {[string first $wordA $wordB] >= 0 || [string first $wordB $wordA] >= 0} {
-                    lappend level2 [list $wordA $lineA $wordB $lineB $gap]
+                    lappend level2 [list $wordA $lineA $wordB $lineB $gap $rankA $rankB]
                 }
             }
         }
@@ -478,7 +530,67 @@ proc br-analyse-shortcut {} {
     }
 }
 
+# Analysis tools launcher - a small chooser dialog listing Structure,
+# Repetitions, Word Occurrences, Spelling and Synonyms. Picking one destroys
+# the menu (releasing its grab) before opening the chosen tool, so only ever
+# one analysis dialog is on screen and grabbing at a time - previously
+# Structure (.adlg) stayed open underneath whichever tool was launched from
+# its button row, and since .adlg still held the grab, the new tool window
+# could end up stacked behind it instead of in front.
+proc analyse-menu-open {w which fpath} {
+    catch {destroy $w}
+    switch -- $which {
+        structure   { analyse-structure-dialog $fpath }
+        repetitions { repetitions-dialog $fpath }
+        occurrences { word-occurrences-dialog $fpath }
+        chapters    { chapter-occurrences-dialog $fpath }
+        spelling    { spellcheck-dialog $fpath }
+        synonyms    { synonyms-prompt }
+    }
+}
+
 proc analyse-dialog {fpath} {
+    if {![file exists $fpath]} { info-dialog "File not found: $fpath"; return }
+
+    set w .amenu
+    catch {destroy $w}
+    toplevel $w
+    wm title $w [t br_analyse_menu_title]
+    wm resizable $w 0 0
+    wm transient $w .
+
+    label $w.hdr -text "[file tail $fpath]" -font [list [lindex $::font 0] [lindex $::font 1] bold] \
+        -bg $::bg_bar -fg $::fg_bar -anchor w -padx 10 -pady 5
+    pack $w.hdr -fill x
+
+    frame $w.btns -bg $::bg
+    button $w.btns.structure -text [t br_analyse_title]      -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w structure   $fpath]
+    button $w.btns.rep       -text [t br_repetitions_title]  -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w repetitions $fpath]
+    button $w.btns.occ       -text [t br_word_occ_title]     -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w occurrences $fpath]
+    button $w.btns.chap      -text [t br_chapter_occ_title]  -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w chapters    $fpath]
+    button $w.btns.spell     -text [t br_spellcheck_title]   -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w spelling    $fpath]
+    button $w.btns.syn       -text [t br_synonyms_title]     -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w synonyms    $fpath]
+    pack $w.btns.structure $w.btns.rep $w.btns.occ $w.btns.chap $w.btns.spell $w.btns.syn \
+        -fill x -padx 10 -pady 4
+
+    button $w.cancel -text [t dlg_cancel] -font $::font_sm -command [list destroy $w]
+    pack $w.cancel -side bottom -anchor e -padx 8 -pady 6
+    pack $w.btns -fill both -expand 1 -padx 2 -pady 2
+
+    bind $w <Escape> [list destroy $w]
+    update
+    grab $w
+    focus $w.btns.structure
+    tkwait window $w
+}
+
+proc analyse-structure-dialog {fpath} {
     set data [analyse-data $fpath]
     if {$data eq {}} { info-dialog "File not found: $fpath"; return }
     lassign $data total nsec sdata
@@ -526,16 +638,8 @@ proc analyse-dialog {fpath} {
     pack $w.f.t  -side left  -fill both -expand 1
 
     frame $w.btns
-    button $w.btns.rep   -text [t br_repetitions_title] -font $::font_sm -command [list repetitions-dialog $fpath]
-    button $w.btns.occ   -text [t br_word_occ_title] -font $::font_sm -command [list word-occurrences-dialog $fpath]
-    button $w.btns.spell -text [t br_spellcheck_title] -font $::font_sm -command [list spellcheck-dialog $fpath]
-    button $w.btns.syn   -text [t br_synonyms_title] -font $::font_sm -command synonyms-prompt
     button $w.btns.ok    -text "OK" -font $::font_sm -command [list destroy $w]
     pack $w.btns.ok    -side right -padx 8 -pady 6
-    pack $w.btns.rep   -side right -padx 4 -pady 6
-    pack $w.btns.occ   -side right -padx 4 -pady 6
-    pack $w.btns.spell -side right -padx 4 -pady 6
-    pack $w.btns.syn   -side right -padx 4 -pady 6
 
     pack $w.hdr  -fill x
     pack $w.btns -side bottom -fill x
@@ -604,11 +708,11 @@ proc repetitions-dialog {fpath} {
     } else {
         $w.f.t insert end "\n  [t br_repetitions_level1]\n" heading_tag
         foreach row $level1 {
-            lassign $row word1 line1 word2 line2 gap
+            lassign $row word1 line1 word2 line2 gap rank1 rank2
             set _tag "rephit$_rn"; incr _rn
             lappend _rowlines [list [lindex [split [$w.f.t index end-1c] .] 0] $line1]
             $w.f.t insert end "  \"$word1\" ([t br_repetitions_line $line1])  ->  \"$word2\" ([t br_repetitions_line $line2])   [t br_repetitions_distance $gap]\n" [list dim_tag $_tag]
-            $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $line2 $word2]; break"
+            $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $rank1 $line2 $word2 $rank2]; break"
             $w.f.t tag bind $_tag <Enter> [list $w.f.t configure -cursor hand2]
             $w.f.t tag bind $_tag <Leave> [list $w.f.t configure -cursor arrow]
         }
@@ -617,11 +721,11 @@ proc repetitions-dialog {fpath} {
         if {[llength $level2] > 0} {
             $w.f.t insert end "\n  [t br_repetitions_level2]\n" heading_tag
             foreach row $level2 {
-                lassign $row word1 line1 word2 line2 gap
+                lassign $row word1 line1 word2 line2 gap rank1 rank2
                 set _tag "rephit$_rn"; incr _rn
                 lappend _rowlines [list [lindex [split [$w.f.t index end-1c] .] 0] $line1]
                 $w.f.t insert end "  \"$word1\" ([t br_repetitions_line $line1])  ->  \"$word2\" ([t br_repetitions_line $line2])   [t br_repetitions_distance $gap]\n" [list dim_tag $_tag]
-                $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $line2 $word2]; break"
+                $w.f.t tag bind $_tag <Button-1> "[list repetitions-jump $fpath $line1 $word1 $rank1 $line2 $word2 $rank2]; break"
                 $w.f.t tag bind $_tag <Enter> [list $w.f.t configure -cursor hand2]
                 $w.f.t tag bind $_tag <Leave> [list $w.f.t configure -cursor arrow]
             }
@@ -671,23 +775,30 @@ proc repetitions-clear-highlight {} {
     catch { [primary-ed] tag remove repfound 1.0 end }
 }
 
-# Selects $word on $line in $t (if found) using the repfound highlight tag.
-proc repetitions-highlight-word {t line word} {
+# Selects the $occurrence'th match (1-based) of $word on $line in $t (if
+# found) using the repfound highlight tag. $occurrence lets two repetitions of
+# the same word on the same line (e.g. "pouvait ... pouvait" both on line 4)
+# each get their own occurrence highlighted instead of both searches landing
+# on the first match.
+proc repetitions-highlight-word {t line word {occurrence 1}} {
     set last [lindex [split [$t index end] .] 0]
     if {$line < 1 || $line >= $last} return
-    set pos [$t search -nocase -- $word "${line}.0" "${line}.end"]
-    if {$pos ne ""} {
-        $t tag add repfound $pos "$pos + [string length $word] chars"
+    set start "${line}.0"
+    set pos ""
+    for {set i 0} {$i < $occurrence} {incr i} {
+        set pos [$t search -nocase -- $word $start "${line}.end"]
+        if {$pos eq ""} { return }
+        set start "$pos + [string length $word] chars"
     }
+    $t tag add repfound $pos "$pos + [string length $word] chars"
 }
 
 # Jumps to the first occurrence of a repetition in the editor, highlighting
 # both repeated words, and makes the editor editable so the repetition can be
-# fixed right away. Closes the Structure dialog (it would otherwise keep a
-# grab blocking the editor) but leaves the Repetitions dialog open so the
-# user can click through several rows without reopening it.
-proc repetitions-jump {fpath line1 word1 line2 word2} {
-    catch {destroy .adlg}
+# fixed right away. Releases the Repetitions dialog's own grab (it would
+# otherwise keep blocking the editor) but leaves the dialog open so the user
+# can click through several rows without reopening it.
+proc repetitions-jump {fpath line1 word1 rank1 line2 word2 rank2} {
     catch {grab release .rpdlg}
 
     if {[file normalize $fpath] ne [file normalize $::filename] || ![winfo ismapped .ed]} {
@@ -697,17 +808,13 @@ proc repetitions-jump {fpath line1 word1 line2 word2} {
     set t [primary-ed]
     $t tag remove repfound 1.0 end
     $t tag configure repfound -background "#5a3a00" -foreground "#ffdd88"
-    repetitions-highlight-word $t $line1 $word1
-    repetitions-highlight-word $t $line2 $word2
+    repetitions-highlight-word $t $line1 $word1 $rank1
+    repetitions-highlight-word $t $line2 $word2 $rank2
 
     $t mark set insert "${line1}.0"
     $t see insert
     focus -force $t
 
-    # The "a" cmd-mode keypress that opened the Structure dialog is still
-    # waiting (nested tkwait through .adlg/.rpdlg) and only resets
-    # gui_cmd_mode once .rpdlg closes; reset it now so the editor is
-    # immediately editable.
     set ::gui_cmd_mode 0
     ed-status
 
@@ -743,6 +850,7 @@ proc spellcheck-dialog {fpath} {
     update
 
     set results [spell-check-document $fpath]
+    if {![winfo exists $w]} { return }
     destroy $w.wait
 
     frame $w.f -bg $::bg
@@ -787,6 +895,7 @@ proc spellcheck-dialog {fpath} {
     bind $w <Escape> [list destroy $w]
     bind $w <Destroy> [list repetitions-clear-highlight]
     update
+    if {![winfo exists $w]} { return }
     grab $w
     focus $w.ok
     tkwait window $w
@@ -795,7 +904,6 @@ proc spellcheck-dialog {fpath} {
 # Single-word sibling of repetitions-jump: jumps to and highlights one
 # misspelled word, leaving the Spelling dialog open for further clicks.
 proc spellcheck-jump {fpath line word} {
-    catch {destroy .adlg}
     catch {grab release .spdlg}
 
     if {[file normalize $fpath] ne [file normalize $::filename] || ![winfo ismapped .ed]} {
@@ -890,45 +998,255 @@ proc synonyms-prompt {} {
     if {$word ne ""} { synonyms-dialog $word }
 }
 
+# Re-fills $w.f.lb from $data (a {word count} pair list) and rebuilds
+# ::wodlg_order, the parallel list of words in listbox-index order that
+# wodlg-search scans (avoids re-parsing the fixed-width formatted lines).
+proc wodlg-populate {w data} {
+    set ::wodlg_order {}
+    $w.f.lb delete 0 end
+    foreach pair $data {
+        lassign $pair word count
+        $w.f.lb insert end [format "%-30s %6d" $word $count]
+        lappend ::wodlg_order $word
+    }
+}
+
+proc wodlg-sort {w mode} {
+    set ::wodlg_sort $mode
+    if {$mode eq "alpha"} {
+        wodlg-populate $w [lsort -index 0 $::wodlg_data]
+    } else {
+        wodlg-populate $w $::wodlg_data
+    }
+    $w.top.bycount configure -relief [expr {$mode eq "count" ? "sunken" : "raised"}]
+    $w.top.byalpha configure -relief [expr {$mode eq "alpha" ? "sunken" : "raised"}]
+}
+
+# Jumps to and selects the first word starting with (or, failing that,
+# containing) the current search text. Works in either sort mode, but reads
+# naturally as a type-ahead jump once sorted alphabetically.
+proc wodlg-search {w} {
+    set needle [string tolower [string trim $::wodlg_search]]
+    if {$needle eq ""} return
+    set fallback -1
+    set idx 0
+    foreach word $::wodlg_order {
+        set pos [string first $needle $word]
+        if {$pos == 0} {
+            $w.f.lb selection clear 0 end
+            $w.f.lb selection set $idx
+            $w.f.lb see $idx
+            return
+        }
+        if {$pos > 0 && $fallback < 0} { set fallback $idx }
+        incr idx
+    }
+    if {$fallback >= 0} {
+        $w.f.lb selection clear 0 end
+        $w.f.lb selection set $fallback
+        $w.f.lb see $fallback
+    }
+}
+
 proc word-occurrences-dialog {fpath} {
     if {![file exists $fpath]} return
+
+    set word_data [get-word-occurrences $fpath]
+    if {[llength $word_data] == 0} {
+        info-dialog [t br_word_occ_empty]
+        return
+    }
+    set ::wodlg_data $word_data
+    set ::wodlg_search ""
 
     set w .wodlg
     catch {destroy $w}
     toplevel $w
-    wm title $w "Word Occurrences"
-    wm geometry $w 400x500
+    wm title $w [t br_word_occ_title]
+    wm geometry $w 420x520
     wm transient $w .
 
-    set word_data [get-word-occurrences $fpath]
-    if {[llength $word_data] == 0} {
-        info-dialog "No words to display"
-        return
-    }
+    label $w.hdr -text "[file tail $fpath]" -font [list [lindex $::font 0] [lindex $::font 1] bold] \
+        -bg $::bg_bar -fg $::fg_bar -anchor w -padx 10 -pady 5
+    pack $w.hdr -fill x
 
-    catch {
-        frame $w.f
-        listbox $w.f.lb -font [list [lindex $::font 0] 9] -yscrollcommand [list $w.f.sb set] -width 50 -height 20
-        scrollbar $w.f.sb -orient vertical -command [list $w.f.lb yview]
+    frame $w.top -bg $::bg
+    label $w.top.lbl -text [t br_word_occ_search] -font $::font_sm -bg $::bg -fg $::fg
+    entry $w.top.search -textvariable ::wodlg_search -font $::font_sm
+    button $w.top.bycount -text [t br_word_occ_by_count] -font $::font_sm \
+        -command [list wodlg-sort $w count]
+    button $w.top.byalpha -text [t br_word_occ_by_alpha] -font $::font_sm \
+        -command [list wodlg-sort $w alpha]
+    pack $w.top.lbl    -side left -padx {8 2} -pady 6
+    pack $w.top.search -side left -fill x -expand 1 -padx 2 -pady 6
+    pack $w.top.byalpha -side right -padx {2 8} -pady 6
+    pack $w.top.bycount -side right -padx 2 -pady 6
+    pack $w.top -fill x
 
-        foreach pair $word_data {
-            lassign $pair word count
-            $w.f.lb insert end [format "%-30s %6d" $word $count]
-        }
+    frame $w.f -bg $::bg
+    listbox $w.f.lb -font $::font_sm -bg $::bg -fg $::fg \
+        -yscrollcommand [list $w.f.sb set] -width 50 -height 20 \
+        -selectbackground $::bg_sel -selectforeground $::fg
+    scrollbar $w.f.sb -orient vertical -command [list $w.f.lb yview]
+    pack $w.f.sb -side right -fill y
+    pack $w.f.lb -side left -fill both -expand 1
+    pack $w.f -fill both -expand 1 -padx 8 -pady 4
 
-        pack $w.f.sb -side right -fill y
-        pack $w.f.lb -side left -fill both -expand 1
-        pack $w.f -fill both -expand 1 -padx 8 -pady 8
+    wodlg-sort $w count
 
-        frame $w.btns
-        button $w.btns.ok -text "Close" -font $::font_sm -command [list destroy $w]
-        pack $w.btns.ok -padx 8 -pady 6
-        pack $w.btns -fill x
-    }
+    bind $w.top.search <KeyRelease> [list wodlg-search $w]
 
+    frame $w.btns
+    button $w.btns.ok -text "OK" -font $::font_sm -command [list destroy $w]
+    pack $w.btns.ok -padx 8 -pady 6
+    pack $w.btns -fill x
+
+    bind $w <Escape> [list destroy $w]
     update
     grab $w
-    focus $w.f.lb
+    focus $w.top.search
+}
+
+# --- chapter-occurrences side panel (F11, same key as the editor's TOC) ----
+# A lightweight, dialog-local sibling of the pinned TOC panel (gui-toc-panel.tcl):
+# same right-side layout and listbox styling, but scoped to $w and backed by
+# ::chodlg_chapters (built once in chapter-occurrences-dialog) instead of
+# toc-collect/the live editor. Kept self-contained rather than reusing the
+# real toc-panel-* procs since those are hardwired to .ed.t/.ed.toc.
+
+proc chodlg-toc-fill {w} {
+    set lst $w.side.lst
+    $lst delete 0 end
+    foreach item $::chodlg_chapters {
+        lassign $item title level line
+        set indent [string repeat "  " [expr {max(0, $level - 1)}]]
+        set lbl [expr {$title eq "" ? [t br_analyse_intro] : $title}]
+        $lst insert end " ${indent}${lbl}"
+    }
+}
+
+proc chodlg-toc-jump {w} {
+    set sel [$w.side.lst curselection]
+    if {![llength $sel]} return
+    set idx [lindex $sel 0]
+    if {$idx >= [llength $::chodlg_chapters]} return
+    lassign [lindex $::chodlg_chapters $idx] title level line
+    dlg-text-center-line $w.f.t $line
+}
+
+proc chodlg-toc-open {w} {
+    if {[winfo exists $w.side]} return
+    frame $w.side -bg $::bg_bar -bd 0 -width 180
+    pack propagate $w.side 0
+
+    frame $w.side.sep -bg $::fg_bar -width 5 -cursor sb_h_double_arrow
+    pack $w.side.sep -side left -fill y
+    bind $w.side.sep <ButtonPress-1> "
+        set ::_chodlg_drag_x %X
+        set ::_chodlg_drag_w \[winfo width $w.side\]
+    "
+    bind $w.side.sep <B1-Motion> \
+        "$w.side configure -width \[expr {max(80, min(400, \$::_chodlg_drag_w - (%X - \$::_chodlg_drag_x)))}\]"
+
+    frame $w.side.inner -bg $::bg_bar
+    pack $w.side.inner -fill both -expand 1
+    label $w.side.inner.hdr -text [t toc_title] -bg $::bg_bar -fg $::fg_bar \
+        -font $::font_sm -anchor w -padx 6 -pady 4
+    pack $w.side.inner.hdr -side top -fill x
+
+    scrollbar $w.side.sb -orient vertical -command [list $w.side.lst yview] \
+        -bg $::bg_bar -troughcolor $::bg
+    listbox $w.side.lst -font $::font_sm -bg $::bg -fg $::cfg_color_heading \
+        -selectbackground $::bg_sel -selectforeground $::fg \
+        -activestyle none -borderwidth 0 -highlightthickness 0 \
+        -relief flat -width 0 -height 0 -yscrollcommand [list $w.side.sb set]
+    pack $w.side.sb  -in $w.side.inner -side right -fill y
+    pack $w.side.lst -in $w.side.inner -fill both -expand 1
+
+    # -before (not -after) $w.f: pack carves slices in list order, and $w.f
+    # (packed earlier with -fill both -expand 1) already claims the entire
+    # remaining cavity once it's processed - inserting $w.side after it in
+    # the order leaves it 0 cavity to carve from (winfo ismapped 0, 1x1).
+    # Inserting it before $w.f makes $w.side's fixed-width slice get carved
+    # from the full cavity first, and $w.f then only fills what's left.
+    pack $w.side -side right -fill y -before $w.f
+
+    bind $w.side.lst <ButtonRelease-1> [list chodlg-toc-jump $w]
+    bind $w.side.lst <Return> "[list chodlg-toc-jump $w]; break"
+
+    chodlg-toc-fill $w
+    focus $w.side.lst
+}
+
+proc chodlg-toc-close {w} {
+    catch { destroy $w.side }
+    catch { focus $w.f.t }
+}
+
+proc chodlg-toc-toggle {w} {
+    if {[winfo exists $w.side]} { chodlg-toc-close $w } else { chodlg-toc-open $w }
+}
+
+proc chapter-occurrences-dialog {fpath} {
+    if {![file exists $fpath]} return
+    set chapters [get-chapter-occurrences $fpath]
+    if {[llength $chapters] == 0} { info-dialog [t br_analyse_empty]; return }
+
+    set w .chodlg
+    catch {destroy $w}
+    toplevel $w
+    wm title $w [t br_chapter_occ_title]
+    wm geometry $w 520x420
+    wm transient $w .
+
+    label $w.hdr -text "[file tail $fpath]" -font [list [lindex $::font 0] [lindex $::font 1] bold] \
+        -bg $::bg_bar -fg $::fg_bar -anchor w -padx 10 -pady 5
+    pack $w.hdr -fill x
+
+    frame $w.f -bg $::bg
+    text $w.f.t -font $::font_sm -bg $::bg -fg $::fg -bd 0 -highlightthickness 0 \
+        -yscrollcommand [list $w.f.sb set] -wrap none -width 66 -height 22 \
+        -selectbackground $::bg_sel -selectforeground $::fg -cursor arrow -padx 10 -pady 6
+    scrollbar $w.f.sb -orient vertical -command [list $w.f.t yview]
+
+    $w.f.t tag configure heading_tag -foreground $::cfg_color_heading
+    $w.f.t tag configure dim_tag     -foreground $::fg_bar
+
+    set ::chodlg_chapters {}
+    $w.f.t configure -state normal
+    foreach ch $chapters {
+        lassign $ch title level wd
+        set lbl [expr {$title eq "" ? [t br_analyse_intro] : $title}]
+        set line [lindex [split [$w.f.t index end-1c] .] 0]
+        lappend ::chodlg_chapters [list $title $level $line]
+        $w.f.t insert end "\n${lbl}\n" heading_tag
+        if {[llength $wd] == 0} {
+            $w.f.t insert end "  [t br_analyse_empty]\n" dim_tag
+        } else {
+            foreach pair $wd {
+                lassign $pair word count
+                $w.f.t insert end [format "  %-28s %6d\n" $word $count] dim_tag
+            }
+        }
+    }
+    $w.f.t configure -state disabled
+
+    pack $w.f.sb -side right -fill y
+    pack $w.f.t  -side left  -fill both -expand 1
+    pack $w.f    -fill both -expand 1 -padx 2 -pady 2
+
+    frame $w.btns
+    button $w.btns.ok -text "OK" -font $::font_sm -command [list destroy $w]
+    pack $w.btns.ok -side right -padx 8 -pady 6
+    pack $w.btns -side bottom -fill x
+
+    bind $w <$::cfg_key_toc> [list chodlg-toc-toggle $w]
+    bind $w <Return> [list destroy $w]
+    bind $w <Escape> [list destroy $w]
+    update
+    grab $w
+    focus $w.btns.ok
+    tkwait window $w
 }
 
 # --- TUI dialogs -----------------------------------------------------------

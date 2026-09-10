@@ -192,14 +192,31 @@ set ::cfg_timer_alert      1
 set ::cfg_chrono_show      1
 set ::cfg_timer_type       "countdown"
 # TUI colors - enabled = 1 by default
+# Renamed 2026-09-09: tui_col_* -> tui_color_* ("col" read ambiguously as
+# "column"). ini-load still accepts the old tui_col_* names as a deprecated
+# alias (see the ini-load switch below); ini-save only ever writes tui_color_*.
 set ::cfg_tui_colors       1
 set ::cfg_tui_256colors    0
-set ::cfg_tui_col_heading  "red"
-set ::cfg_tui_col_comment  "bright_black"
-set ::cfg_tui_col_markup   "green"
-set ::cfg_tui_col_bar_fg   "black"
-set ::cfg_tui_col_bar_bg   "yellow"
-set ::cfg_tui_col_sel_bg   ""
+set ::cfg_tui_truecolor    0
+set ::cfg_tui_color_heading  "red"
+set ::cfg_tui_color_comment  "white"
+set ::cfg_tui_color_markup   "green"
+set ::cfg_tui_color_bar_fg   "black"
+set ::cfg_tui_color_bar_bg   "yellow"
+set ::cfg_tui_color_sel_bg   ""
+# Base editor foreground/background - empty by default (use the terminal's own
+# default colors, unchanged from before this setting existed). Only meaningful
+# to set once tui_truecolor is on, to force an exact color regardless of the
+# terminal's theme.
+set ::cfg_tui_color_fg       ""
+set ::cfg_tui_color_bg       ""
+# Light-mode (dark_mode = no) variants - bright_black is often aliased to plain
+# black in light terminal color schemes, making comments blend into normal text
+set ::cfg_tui_color_heading_alt  "red"
+set ::cfg_tui_color_comment_alt  "blue"
+set ::cfg_tui_color_markup_alt   "green"
+set ::cfg_tui_color_fg_alt       ""
+set ::cfg_tui_color_bg_alt       ""
 set ::timer_active         0
 set ::timer_remaining      0
 set ::timer_last_tick      0
@@ -555,12 +572,26 @@ proc ini-load {} {
                 chrono_show      { set ::cfg_chrono_show      [string is true $v] }
                 tui_colors       { set ::cfg_tui_colors       [string is true $v] }
                 tui_256colors    { set ::cfg_tui_256colors    [string is true $v] }
-                tui_col_heading  { set ::cfg_tui_col_heading  $v }
-                tui_col_comment  { set ::cfg_tui_col_comment  $v }
-                tui_col_markup   { set ::cfg_tui_col_markup   $v }
-                tui_col_bar_fg   { set ::cfg_tui_col_bar_fg   $v }
-                tui_col_bar_bg   { set ::cfg_tui_col_bar_bg   $v }
-                tui_col_sel_bg   { set ::cfg_tui_col_sel_bg   $v }
+                tui_truecolor    { set ::cfg_tui_truecolor    [string is true $v] }
+                tui_color_heading  { set ::cfg_tui_color_heading  $v }
+                tui_color_comment  { set ::cfg_tui_color_comment  $v }
+                tui_color_markup   { set ::cfg_tui_color_markup   $v }
+                tui_color_bar_fg   { set ::cfg_tui_color_bar_fg   $v }
+                tui_color_bar_bg   { set ::cfg_tui_color_bar_bg   $v }
+                tui_color_sel_bg   { set ::cfg_tui_color_sel_bg   $v }
+                tui_color_heading_alt { set ::cfg_tui_color_heading_alt $v }
+                tui_color_comment_alt { set ::cfg_tui_color_comment_alt $v }
+                tui_color_markup_alt  { set ::cfg_tui_color_markup_alt  $v }
+                tui_color_fg       { set ::cfg_tui_color_fg       $v }
+                tui_color_bg       { set ::cfg_tui_color_bg       $v }
+                tui_color_fg_alt   { set ::cfg_tui_color_fg_alt   $v }
+                tui_color_bg_alt   { set ::cfg_tui_color_bg_alt   $v }
+                tui_col_heading  { set ::cfg_tui_color_heading  $v }
+                tui_col_comment  { set ::cfg_tui_color_comment  $v }
+                tui_col_markup   { set ::cfg_tui_color_markup   $v }
+                tui_col_bar_fg   { set ::cfg_tui_color_bar_fg   $v }
+                tui_col_bar_bg   { set ::cfg_tui_color_bar_bg   $v }
+                tui_col_sel_bg   { set ::cfg_tui_color_sel_bg   $v }
                 autosave_enabled  { set ::cfg_autosave_enabled  [string is true $v] }
                 autosave_interval { set ::cfg_autosave_interval $v }
             }
@@ -667,24 +698,53 @@ proc ini-save {} {
     puts $fh "%               bright_black bright_red bright_green bright_yellow"
     puts $fh "%               bright_blue bright_magenta bright_cyan bright_white"
     puts $fh "% With tui_256colors = yes: also accepts numeric values 0-255"
+    puts $fh "% With tui_truecolor = yes: also accepts #RRGGBB hex values (exact RGB,"
+    puts $fh "%               bypasses the terminal's own color palette/theme entirely)"
     puts $fh "% Set tui_colors = yes to enable"
     puts $fh "tui_colors      = [expr {$::cfg_tui_colors    ? "yes" : "no"}]"
     puts $fh "% tui_256colors: use ANSI 256-color codes (brights distinct, numeric 0-255 accepted)"
     puts $fh "tui_256colors   = [expr {$::cfg_tui_256colors ? "yes" : "no"}]"
-    puts $fh "tui_col_heading = $::cfg_tui_col_heading"
-    puts $fh "tui_col_comment = $::cfg_tui_col_comment"
-    puts $fh "tui_col_markup  = $::cfg_tui_col_markup"
-    puts $fh "tui_col_bar_fg  = $::cfg_tui_col_bar_fg"
-    puts $fh "tui_col_bar_bg  = $::cfg_tui_col_bar_bg"
-    puts $fh "% tui_col_sel_bg: selection background color (empty = reverse video)"
-    puts $fh "tui_col_sel_bg  = $::cfg_tui_col_sel_bg"
+    puts $fh "% tui_truecolor: use 24-bit RGB (#RRGGBB values) instead of the terminal's"
+    puts $fh "% own 16/256-color palette. Needs a truecolor-capable terminal (most modern"
+    puts $fh "% terminal emulators; NOT the plain Linux console/VT). Overrides tui_256colors"
+    puts $fh "% for any tui_color_* value written as hex - named colors still use the palette."
+    puts $fh "tui_truecolor   = [expr {$::cfg_tui_truecolor ? "yes" : "no"}]"
+    puts $fh "tui_color_heading = $::cfg_tui_color_heading"
+    puts $fh "tui_color_comment = $::cfg_tui_color_comment"
+    puts $fh "tui_color_markup  = $::cfg_tui_color_markup"
+    puts $fh "tui_color_bar_fg  = $::cfg_tui_color_bar_fg"
+    puts $fh "tui_color_bar_bg  = $::cfg_tui_color_bar_bg"
+    puts $fh "% tui_color_sel_bg: selection background color (empty = reverse video)"
+    puts $fh "tui_color_sel_bg  = $::cfg_tui_color_sel_bg"
+    puts $fh "% tui_color_fg/tui_color_bg: base editor text/background color (empty = terminal"
+    puts $fh "% default, unchanged). Forces the console's colors regardless of its own theme"
+    puts $fh "% - only really useful with tui_truecolor = yes for an exact, portable result."
+    puts $fh "tui_color_fg      = $::cfg_tui_color_fg"
+    puts $fh "tui_color_bg      = $::cfg_tui_color_bg"
+    puts $fh "% _alt variants: used instead of the above when dark_mode = no (light mode)."
+    puts $fh "% bright_black often renders the same as plain black in light terminal"
+    puts $fh "% themes, which is why tui_color_comment_alt defaults to blue instead."
+    puts $fh "tui_color_heading_alt = $::cfg_tui_color_heading_alt"
+    puts $fh "tui_color_comment_alt = $::cfg_tui_color_comment_alt"
+    puts $fh "tui_color_markup_alt  = $::cfg_tui_color_markup_alt"
+    puts $fh "tui_color_fg_alt      = $::cfg_tui_color_fg_alt"
+    puts $fh "tui_color_bg_alt      = $::cfg_tui_color_bg_alt"
     puts $fh "% example warm palette for tui_256colors = yes:"
-    puts $fh "%   tui_col_heading = 214   % amber  #ffaf00"
-    puts $fh "%   tui_col_comment = 136   % dark amber  #af8700"
-    puts $fh "%   tui_col_markup  = 172   % orange-brown  #d78700"
-    puts $fh "%   tui_col_bar_fg  = 220   % gold  #ffd700"
-    puts $fh "%   tui_col_bar_bg  = 94    % dark brown  #875f00"
-    puts $fh "%   tui_col_sel_bg  = 52    % dark burgundy  #5f0000"
+    puts $fh "%   tui_color_heading = 214   % amber  #ffaf00"
+    puts $fh "%   tui_color_comment = 136   % dark amber  #af8700"
+    puts $fh "%   tui_color_markup  = 172   % orange-brown  #d78700"
+    puts $fh "%   tui_color_bar_fg  = 220   % gold  #ffd700"
+    puts $fh "%   tui_color_bar_bg  = 94    % dark brown  #875f00"
+    puts $fh "%   tui_color_sel_bg  = 52    % dark burgundy  #5f0000"
+    puts $fh "% same palette for tui_truecolor = yes (exact RGB, same on every terminal):"
+    puts $fh "%   tui_color_heading = #ffaf00"
+    puts $fh "%   tui_color_comment = #af8700"
+    puts $fh "%   tui_color_markup  = #d78700"
+    puts $fh "%   tui_color_bar_fg  = #ffd700"
+    puts $fh "%   tui_color_bar_bg  = #875f00"
+    puts $fh "%   tui_color_sel_bg  = #5f0000"
+    puts $fh "%   tui_color_fg      = #d7c9a7  % warm off-white text"
+    puts $fh "%   tui_color_bg      = #1c1810  % warm near-black background"
     puts $fh ""
     puts $fh "= keys ="
     puts $fh "\[keys\]"

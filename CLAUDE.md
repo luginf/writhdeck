@@ -49,6 +49,7 @@ After `make`, the generated `writhdeck.tcl` contains these sections (concatenate
 | Common         | `src/common.tcl`       | `list-docs`, `br-dirs`, `do-backup`, `build-extra-entries`, inline parsers      |
 | **Analysis**   | `src/analysis.tcl`     | Structure outline, word occurrences, repetitions, spell-check — `get-word-occurrences`, `analyse-structure`, `find-repetitions`, `spell-check-document`, GUI+TUI dialogs |
 | **Subdirs**    | `src/subdirs.tcl`      | Subfolder navigation — `list-subdirs`, `br-is-root`, `::br_cwd` (GUI nav procs live in `gui.tcl`) |
+| **TUI theme editor** | `src/tui-theme-editor.tcl` | 3rd "Theme" tab in `tui-config-dialog` (`src/tui.tcl`) — pick `tui_color_*` dark/light values + `tui_colors`/`tui_256colors`/`tui_truecolor` toggles live, no INI hand-editing (optional, `TUI_THEME_EDITOR=no`) |
 | **TOC panel**  | `src/gui-toc-panel.tcl`| Pinned TOC side panel — all `toc-panel-*` procs (optional, `GUI_TOC_PANEL=no`)  |
 | **Split view** | `src/gui-split.tcl`    | Split view + WS2 right pane — all `split-*` procs except `primary-ed` (optional, `GUI_SPLIT=no`) |
 | **GUI config** | `src/gui-config.tcl`   | `profile-config-dialog`, `config-tab-switch`, `profile-config-update-profile`   |
@@ -68,6 +69,8 @@ Both are included by default in `writhdeck.tcl` **and** `writhdeck-mini.tcl` (`M
 `src/analysis.tcl` contains only `proc` definitions (no top-level Tk-building code), so it is **not** wrapped in `if {!$::no_gui}` — safe to load in TUI-only builds. It is an optional all-or-nothing module: included by default in `writhdeck.tcl`/`writhdeck-cli.tcl` (`ANALYSIS_TOOLS=no` to exclude), excluded by default from `writhdeck-mini.tcl`/`writhdeck-jim.tcl` (`MINI_ANALYSIS_TOOLS=yes` / `JIM_ANALYSIS_TOOLS=yes` to include). When excluded, `gui.tcl`/`tui.tcl` guard every call site, binding, button, and help-bar entry with `if {[info procs <proc>] ne ""} { ... }`.
 
 `src/subdirs.tcl` follows the exact same optional-module pattern as `src/analysis.tcl` (proc-only, outside `if {!$::no_gui}`, included by default in `writhdeck.tcl`/`writhdeck-cli.tcl` via `SUBDIRS_NAV`, excluded by default from `writhdeck-mini.tcl`/`writhdeck-jim.tcl` via `MINI_SUBDIRS_NAV` / `JIM_SUBDIRS_NAV`). It adds explorer-style subfolder browsing: every call site in `gui.tcl`/`tui.tcl` is guarded with `[info procs list-subdirs] ne ""`, and is additionally gated at runtime by the `browser_subdirs` setting (`::cfg_browser_subdirs`, default on). See `.claude/CLAUDE.browser.md`.
+
+`src/tui-theme-editor.tcl` follows the same optional-module pattern too (proc-only, outside `if {!$::no_gui}`, included by default in `writhdeck.tcl`/`writhdeck-cli.tcl` via `TUI_THEME_EDITOR`, excluded by default from `writhdeck-mini.tcl`/`writhdeck-jim.tcl` via `MINI_TUI_THEME_EDITOR` / `JIM_TUI_THEME_EDITOR`). Unlike analysis/subdirs it integrates into a single *existing*, always-present TUI proc (`tui-config-dialog` in `src/tui.tcl`) as a third tab rather than adding independent entry points — every reference to it there (the tab count, the tab label, the field list/rendering, the LEFT/RIGHT/space/`h` key dispatch, the save step) is guarded with `[info procs tui-theme-editor-init] ne ""`, so the dialog silently falls back to its original two tabs (Timer/Misc) when the module is excluded. See `.claude/CLAUDE.themes.md`.
 
 ### Section headers
 
