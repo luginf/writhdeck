@@ -29,7 +29,7 @@ _w=$(stty -g 2>/dev/null); trap '[ -n "$_w" ] && stty "$_w" 2>/dev/null' EXIT IN
 #
 # # # # # # # # # # # #
 
-set ::version          "v20260923"
+set ::version          "v20260923b"
 
 # bail out immediately when invoked by bash tab-completion
 if {[info exists ::env(COMP_LINE)] || [info exists ::env(COMP_POINT)]} { exit 0 }
@@ -8044,7 +8044,7 @@ proc profile-config-dialog {} {
                     foreach side {l r} {
                         catch {.ed.pw.${side}.t configure -font $f}
                     }
-                    .ed.t tag configure heading -font [list $::cfg_font_family $::cfg_font_size bold]
+                    ed-font-tags
                     apply-line-spacing
                     # Not gated on font/margin having actually changed - cheap,
                     # and re-packing .ed.t with its own current settings is a
@@ -9496,19 +9496,25 @@ proc ed-yscroll {first last} {
 }
 .ed.t configure -yscrollcommand ed-yscroll
 after idle apply-line-spacing
+# Font of the tags that change the glyph shape (heading/bold/italic). Tk tags
+# with their own -font do not follow the widget's -font, so this must be
+# re-run whenever family or size changes (Ctrl+/-, profile Apply).
+proc ed-font-tags {} {
+    foreach {tag style} {heading bold bold bold italic italic} {
+        catch { .ed.t tag configure $tag -font [list $::cfg_font_family $::cfg_font_size $style] }
+    }
+}
 .ed.t tag configure heading \
-    -foreground $::cfg_color_heading \
-    -font [list $::cfg_font_family $::cfg_font_size bold]
+    -foreground $::cfg_color_heading
 .ed.t tag configure comment \
     -foreground $::cfg_color_comment
 .ed.t tag configure list \
     -foreground $::cfg_color_markup
 .ed.t tag configure bold \
-    -foreground $::cfg_color_markup \
-    -font [list $::cfg_font_family $::cfg_font_size bold]
+    -foreground $::cfg_color_markup
 .ed.t tag configure italic \
-    -foreground $::cfg_color_markup \
-    -font [list $::cfg_font_family $::cfg_font_size italic]
+    -foreground $::cfg_color_markup
+ed-font-tags
 .ed.t tag configure underline \
     -foreground $::cfg_color_markup \
     -underline 1
@@ -11063,7 +11069,7 @@ proc font-resize {delta} {
     set ::font $f
     .ed.t configure -font $f
     foreach side {l r} { catch { .ed.pw.${side}.t configure -font $f } }
-    .ed.t tag configure heading -font [list $::cfg_font_family $::cfg_font_size bold]
+    ed-font-tags
     apply-line-spacing
 }
 
@@ -11693,7 +11699,7 @@ proc ini-reload {} {
         -insertofftime [expr {$::cfg_block_cursor_gui ? 0 : ($::cfg_blink_cursor ? 300 : 0)}] }
     ed-apply-main-width .ed.t
     if {[info exists ::toc_panel_open] && $::toc_panel_open} { toc-panel-update-margin 1 }
-    catch { .ed.t tag configure heading -font [list $::cfg_font_family $::cfg_font_size bold] }
+    ed-font-tags
     foreach side {l r} {
         catch { .ed.pw.${side}.t configure -font $f }
     }

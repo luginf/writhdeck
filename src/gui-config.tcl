@@ -1100,7 +1100,7 @@ proc profile-config-dialog {} {
                     foreach side {l r} {
                         catch {.ed.pw.${side}.t configure -font $f}
                     }
-                    .ed.t tag configure heading -font [list $::cfg_font_family $::cfg_font_size bold]
+                    ed-font-tags
                     apply-line-spacing
                     # Not gated on font/margin having actually changed - cheap,
                     # and re-packing .ed.t with its own current settings is a
