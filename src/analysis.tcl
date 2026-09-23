@@ -58,13 +58,172 @@ proc analyse-structure {fpath} {
             lassign $hl title level
             set cur_title $title
             set cur_level $level
-            set cur_words 0
+            # The heading line's own words (title text, plus its markers -
+            # counted exactly like any other line, same as the plain "Words"
+            # count elsewhere) belong to the section it opens, not nowhere -
+            # otherwise the sum of all sections' words falls short of the
+            # document's real total word count by one heading line's worth
+            # of words per heading.
+            set cur_words [llength [regexp -all -inline {\S+} $line]]
         } else {
             incr cur_words [llength [regexp -all -inline {\S+} $line]]
         }
     }
     lappend sections [list $cur_title $cur_level $cur_words]
     return $sections
+}
+
+# --- sentence length (short / medium / long) -------------------------------
+#
+# A line is a paragraph: a sentence never spans a line break. Heading and
+# comment lines are not prose and are skipped everywhere (report and editor
+# highlight alike).
+
+# Lowercase abbreviations whose trailing "." does not end a sentence.
+set ::sentence_abbrevs {m mm mme mmes mlle mlles dr pr me mgr st ste mr mrs ms prof sr jr vs cf}
+
+# Words of $seg: whitespace-separated tokens holding at least one letter or
+# digit (a lone dialogue dash or punctuation mark is not a word).
+proc sentence-count-words {seg} {
+    set n 0
+    foreach w [regexp -all -inline {\S+} $seg] {
+        if {[regexp {[[:alnum:]]} $w]} { incr n }
+    }
+    return $n
+}
+
+# Splits one line into sentences: a list of {start end words} (char offsets,
+# end exclusive; sentences without any word are dropped). A sentence ends at
+# a run of . ! ? (or an ellipsis) followed by end of line or whitespace,
+# unless it is an abbreviation / initial ("M.", "Mme.", "J."), or the text
+# goes on with a lowercase letter (dialogue tag "- Vraiment ? dit-il.",
+# ellipsis continuation). Closing quotes and brackets stay with their sentence.
+proc sentence-split-line {line} {
+    set len [string length $line]
+    set res {}
+    set start 0
+    set pos 0
+    set closers "\"'»”’)\]*_"
+    while {$pos < $len} {
+        if {![regexp -indices -start $pos {[.!?…]+} $line m]} break
+        lassign $m a b
+        set k [expr {$b + 1}]
+        set pos $k
+        while {$k < $len && [string first [string index $line $k] $closers] >= 0} { incr k }
+        if {$k < $len && ![string is space [string index $line $k]]} continue
+        if {$b == $a && [string index $line $a] eq "." && $a > 0} {
+            if {[regexp {([[:alpha:]]+)$} [string range $line 0 [expr {$a - 1}]] -> tok]} {
+                if {[string tolower $tok] in $::sentence_abbrevs \
+                        || ([string length $tok] == 1 && [string is upper $tok])} continue
+            }
+        }
+        set nx $k
+        while {$nx < $len && [string is space [string index $line $nx]]} { incr nx }
+        if {$nx < $len && [string is lower [string index $line $nx]]} continue
+        # a closing guillemet / curly quote after a space still belongs here
+        if {$nx < $len && $nx > $k && [string index $line $nx] in [list "»" "”"]} {
+            set after [expr {$nx + 1}]
+            if {$after >= $len || [string is space [string index $line $after]]} {
+                set k $after
+                set nx $after
+                while {$nx < $len && [string is space [string index $line $nx]]} { incr nx }
+            }
+        }
+        set s0 $start
+        while {$s0 < $k && [string is space [string index $line $s0]]} { incr s0 }
+        set n [sentence-count-words [string range $line $s0 [expr {$k - 1}]]]
+        if {$n > 0} { lappend res [list $s0 $k $n] }
+        set start $nx
+        set pos $nx
+    }
+    if {$start < $len} {
+        set s0 $start
+        while {$s0 < $len && [string is space [string index $line $s0]]} { incr s0 }
+        set n [sentence-count-words [string range $line $s0 end]]
+        if {$n > 0} { lappend res [list $s0 $len $n] }
+    }
+    return $res
+}
+
+# short / medium / long for a sentence of $words words.
+proc sentence-class {words short_max long_min} {
+    if {$words <= $short_max} { return short }
+    if {$words >= $long_min} { return long }
+    return medium
+}
+
+# Per-chapter sentence-length counts for $content. Returns
+# {total rows}: total = {short medium long} for the whole text, rows = a list
+# of {level title short medium long}, one per section (same split as
+# analyse-structure; an untitled intro without any sentence is omitted).
+proc sentence-stats {content short_max long_min} {
+    set rows {}
+    set tot [dict create short 0 medium 0 long 0]
+    set cur [dict create short 0 medium 0 long 0]
+    set cur_title ""
+    set cur_level 0
+    foreach line [split $content "\n"] {
+        set hl [heading-level $line]
+        if {$hl ne ""} {
+            if {$cur_title ne "" || [expr {[dict get $cur short] + [dict get $cur medium] + [dict get $cur long]}] > 0} {
+                lappend rows [list $cur_level $cur_title [dict get $cur short] [dict get $cur medium] [dict get $cur long]]
+            }
+            lassign $hl cur_title cur_level
+            set cur [dict create short 0 medium 0 long 0]
+            continue
+        }
+        if {[parse-comment $line]} continue
+        foreach s [sentence-split-line $line] {
+            set c [sentence-class [lindex $s 2] $short_max $long_min]
+            dict incr cur $c
+            dict incr tot $c
+        }
+    }
+    if {$cur_title ne "" || [expr {[dict get $cur short] + [dict get $cur medium] + [dict get $cur long]}] > 0} {
+        lappend rows [list $cur_level $cur_title [dict get $cur short] [dict get $cur medium] [dict get $cur long]]
+    }
+    return [list [list [dict get $tot short] [dict get $tot medium] [dict get $tot long]] $rows]
+}
+
+# Background colours of the short / medium / long sentence highlight.
+proc sentence-colors {} {
+    if {$::cfg_dark_mode} { return [list "#1f5133" "#6b5a12" "#6b2130"] }
+    return [list "#c7ecc9" "#fbe7a0" "#f5bfc7"]
+}
+
+proc sentence-clear-highlight {} {
+    foreach t [list .ed.t [primary-ed]] {
+        if {![winfo exists $t]} continue
+        foreach c {short medium long} { catch {$t tag remove sl_$c 1.0 end} }
+    }
+}
+
+# Tags every sentence of text widget $t with its class colour. Returns the
+# number of sentences marked.
+proc sentence-highlight {t short_max long_min} {
+    sentence-clear-highlight
+    lassign [sentence-colors] c1 c2 c3
+    $t tag configure sl_short  -background $c1
+    $t tag configure sl_medium -background $c2
+    $t tag configure sl_long   -background $c3
+    catch {$t tag raise sel}
+    array set rng {short {} medium {} long {}}
+    set ln 0
+    set n 0
+    foreach line [split [$t get 1.0 end-1c] "\n"] {
+        incr ln
+        if {[heading-level $line] ne "" || [parse-comment $line]} continue
+        foreach s [sentence-split-line $line] {
+            lassign $s a b words
+            set c [sentence-class $words $short_max $long_min]
+            lappend rng($c) $ln.$a $ln.$b
+            incr n
+        }
+    }
+    foreach c {short medium long} {
+        if {[llength $rng($c)]} { $t tag add sl_$c {*}$rng($c) }
+    }
+    return $n
 }
 
 proc _cmp_word_count {counts a b} {
@@ -531,7 +690,7 @@ proc br-analyse-shortcut {} {
 }
 
 # Analysis tools launcher - a small chooser dialog listing Structure,
-# Repetitions, Word Occurrences, Spelling and Synonyms. Picking one destroys
+# Repetitions, Word Occurrences, Sentence Length, Spelling and Synonyms. Picking one destroys
 # the menu (releasing its grab) before opening the chosen tool, so only ever
 # one analysis dialog is on screen and grabbing at a time - previously
 # Structure (.adlg) stayed open underneath whichever tool was launched from
@@ -544,6 +703,7 @@ proc analyse-menu-open {w which fpath} {
         repetitions { repetitions-dialog $fpath }
         occurrences { word-occurrences-dialog $fpath }
         chapters    { chapter-occurrences-dialog $fpath }
+        sentences   { sentence-dialog $fpath }
         spelling    { spellcheck-dialog $fpath }
         synonyms    { synonyms-prompt }
     }
@@ -572,11 +732,13 @@ proc analyse-dialog {fpath} {
         -command [list analyse-menu-open $w occurrences $fpath]
     button $w.btns.chap      -text [t br_chapter_occ_title]  -font $::font_sm -anchor w \
         -command [list analyse-menu-open $w chapters    $fpath]
+    button $w.btns.sent      -text [t br_sentences_title]    -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w sentences   $fpath]
     button $w.btns.spell     -text [t br_spellcheck_title]   -font $::font_sm -anchor w \
         -command [list analyse-menu-open $w spelling    $fpath]
     button $w.btns.syn       -text [t br_synonyms_title]     -font $::font_sm -anchor w \
         -command [list analyse-menu-open $w synonyms    $fpath]
-    pack $w.btns.structure $w.btns.rep $w.btns.occ $w.btns.chap $w.btns.spell $w.btns.syn \
+    pack $w.btns.structure $w.btns.rep $w.btns.occ $w.btns.chap $w.btns.sent $w.btns.spell $w.btns.syn \
         -fill x -padx 10 -pady 4
 
     button $w.cancel -text [t dlg_cancel] -font $::font_sm -command [list destroy $w]
@@ -651,6 +813,189 @@ proc analyse-structure-dialog {fpath} {
     grab $w
     focus $w.btns.ok
     tkwait window $w
+}
+
+# True when $fpath is what the editor currently shows (a scratchpad reaches
+# the analysis tools through a temp file, hence the empty ::filename case).
+proc sentence-file-is-open {fpath} {
+    if {![winfo exists .ed] || ![winfo ismapped .ed]} { return 0 }
+    return [expr {$::filename eq "" || [file normalize $fpath] eq [file normalize $::filename]}]
+}
+
+# Text to analyse: the live editor text when the file is open (so unsaved
+# edits count), the file on disk otherwise.
+proc sentence-content {fpath} {
+    if {[sentence-file-is-open $fpath]} { return [[primary-ed] get 1.0 end-1c] }
+    if {![file exists $fpath]} { return "" }
+    set fd [open $fpath r]
+    chan configure $fd -encoding utf-8
+    set content [read $fd]
+    close $fd
+    return $content
+}
+
+# Reads the two threshold spinboxes (::sl_short_max / ::sl_long_min), fixes
+# invalid values (long must stay above short), persists them when changed.
+proc sentence-thresholds-apply {} {
+    set s $::sl_short_max
+    set l $::sl_long_min
+    if {![string is integer -strict $s] || $s < 1} { set s $::cfg_sentence_short_max }
+    if {![string is integer -strict $l] || $l < 2} { set l $::cfg_sentence_long_min }
+    if {$l <= $s} { set l [expr {$s + 1}] }
+    set ::sl_short_max $s
+    set ::sl_long_min  $l
+    if {$s != $::cfg_sentence_short_max || $l != $::cfg_sentence_long_min} {
+        set ::cfg_sentence_short_max $s
+        set ::cfg_sentence_long_min  $l
+        catch ini-save
+    }
+}
+
+proc sentence-report-row {t head counts} {
+    lassign $counts ns nm nl
+    set n [expr {$ns + $nm + $nl}]
+    $t insert end "\n$head\n" heading_tag
+    if {$n == 0} {
+        $t insert end "    [t br_sentences_empty]\n" dim_tag
+        return
+    }
+    $t insert end "    "
+    foreach {cls cnt} [list short $ns medium $nm long $nl] {
+        set pct [expr {round($cnt * 100.0 / $n)}]
+        $t insert end [format " %s %d%% (%d) " [t br_sentences_lbl_$cls] $pct $cnt] sl_$cls
+        $t insert end "  "
+    }
+    $t insert end "[t br_sentences_count $n]\n" dim_tag
+}
+
+# (Re)computes the per-chapter report and refreshes the legend.
+proc sentence-report-fill {w fpath} {
+    sentence-thresholds-apply
+    set s $::cfg_sentence_short_max
+    set l $::cfg_sentence_long_min
+    $w.leg.short configure -text [t br_sentences_short $s]
+    if {$l - $s >= 2} {
+        $w.leg.medium configure -text [t br_sentences_medium [expr {$s + 1}] [expr {$l - 1}]]
+    } else {
+        $w.leg.medium configure -text "[t br_sentences_lbl_medium]: -"
+    }
+    $w.leg.long configure -text [t br_sentences_long $l]
+
+    lassign [sentence-stats [sentence-content $fpath] $s $l] tot rows
+    set t $w.f.t
+    $t configure -state normal
+    $t delete 1.0 end
+    if {[expr {[lindex $tot 0] + [lindex $tot 1] + [lindex $tot 2]}] == 0} {
+        $t insert end "\n  [t br_sentences_empty]\n" dim_tag
+    } else {
+        foreach row $rows {
+            lassign $row level title ns nm nl
+            set indent [string repeat "  " [expr {max(0, $level - 1)}]]
+            set lvl_str [expr {$level > 0 ? "H$level " : "    "}]
+            set lbl [expr {$title eq "" ? [t br_analyse_intro] : $title}]
+            sentence-report-row $t "${indent}${lvl_str}${lbl}" [list $ns $nm $nl]
+        }
+        sentence-report-row $t "[t br_sentences_total]" $tot
+    }
+    $t configure -state disabled
+}
+
+proc sentence-do-highlight {w fpath} {
+    sentence-report-fill $w $fpath
+    if {![sentence-file-is-open $fpath]} { show-editor $fpath }
+    set t [primary-ed]
+    sentence-highlight $t $::cfg_sentence_short_max $::cfg_sentence_long_min
+    set ::gui_cmd_mode 0
+    ed-status
+    if {[winfo exists $w]} { raise $w }
+    focus -force $t
+}
+
+# Sentence-length tool: thresholds, per-chapter short/medium/long
+# percentages, and a temporary colour highlight of the three classes in the
+# editor. Not modal (no grab), so the text stays editable while it is open;
+# the highlight stays until "Clear highlight" (or until the file is reloaded).
+# Opened on the file being edited it highlights at once.
+proc sentence-dialog {fpath} {
+    if {![file exists $fpath] && ![sentence-file-is-open $fpath]} {
+        info-dialog "File not found: $fpath"
+        return
+    }
+    set ::sl_short_max $::cfg_sentence_short_max
+    set ::sl_long_min  $::cfg_sentence_long_min
+
+    set w .sldlg
+    catch {destroy $w}
+    toplevel $w
+    wm title $w [t br_sentences_title]
+    wm geometry $w 640x480
+    wm transient $w .
+
+    label $w.hdr -text "[file tail $fpath]" -font [list [lindex $::font 0] [lindex $::font 1] bold] \
+        -bg $::bg_bar -fg $::fg_bar -anchor w -padx 10 -pady 5
+
+    frame $w.thr -bg $::bg
+    label $w.thr.l1 -text [t br_sentences_short_max] -font $::font_sm -bg $::bg -fg $::fg -anchor w
+    spinbox $w.thr.s1 -from 1 -to 999 -width 4 -textvariable ::sl_short_max -font $::font_sm
+    label $w.thr.l2 -text [t br_sentences_long_min] -font $::font_sm -bg $::bg -fg $::fg -anchor w
+    spinbox $w.thr.s2 -from 2 -to 1000 -width 4 -textvariable ::sl_long_min -font $::font_sm
+    button $w.thr.go -text [t br_sentences_recompute] -font $::font_sm \
+        -command [list sentence-report-fill $w $fpath]
+    grid $w.thr.l1 -row 0 -column 0 -sticky w -padx 6 -pady 2
+    grid $w.thr.s1 -row 0 -column 1 -padx 4
+    grid $w.thr.l2 -row 1 -column 0 -sticky w -padx 6 -pady 2
+    grid $w.thr.s2 -row 1 -column 1 -padx 4
+    grid $w.thr.go -row 0 -column 2 -rowspan 2 -padx 10
+    foreach sb [list $w.thr.s1 $w.thr.s2] {
+        bind $sb <Return> [list sentence-report-fill $w $fpath]
+    }
+
+    lassign [sentence-colors] c1 c2 c3
+    frame $w.leg -bg $::bg
+    foreach {cls col} [list short $c1 medium $c2 long $c3] {
+        label $w.leg.$cls -font $::font_sm -bg $col -fg $::fg -padx 6 -pady 2
+        pack $w.leg.$cls -side left -padx 6
+    }
+
+    frame $w.f -bg $::bg
+    text $w.f.t -font $::font_sm -bg $::bg -fg $::fg -bd 0 -highlightthickness 0 \
+        -yscrollcommand [list $w.f.sb set] -wrap word -width 66 -height 16 \
+        -selectbackground $::bg_sel -selectforeground $::fg -cursor arrow -padx 10 -pady 6
+    scrollbar $w.f.sb -orient vertical -command [list $w.f.t yview]
+    $w.f.t tag configure heading_tag -foreground $::cfg_color_heading
+    $w.f.t tag configure dim_tag     -foreground $::fg_bar
+    $w.f.t tag configure sl_short    -background $c1
+    $w.f.t tag configure sl_medium   -background $c2
+    $w.f.t tag configure sl_long     -background $c3
+    pack $w.f.sb -side right -fill y
+    pack $w.f.t  -side left  -fill both -expand 1
+
+    frame $w.btns
+    button $w.btns.hl    -text [t br_sentences_highlight] -font $::font_sm \
+        -command [list sentence-do-highlight $w $fpath]
+    button $w.btns.clear -text [t br_sentences_clear] -font $::font_sm \
+        -command sentence-clear-highlight
+    button $w.btns.ok    -text "OK" -font $::font_sm -command [list destroy $w]
+    pack $w.btns.ok    -side right -padx 8 -pady 6
+    pack $w.btns.clear -side right -padx 4 -pady 6
+    pack $w.btns.hl    -side right -padx 4 -pady 6
+
+    pack $w.hdr  -fill x
+    pack $w.thr  -fill x -pady 4
+    pack $w.leg  -fill x -pady 2
+    pack $w.btns -side bottom -fill x
+    pack $w.f    -fill both -expand 1 -padx 2 -pady 2
+
+    bind $w <Escape> [list destroy $w]
+    update
+    # Opened on the file being edited: mark it right away (same as the web
+    # version); from the browser only the report is shown until "Highlight".
+    if {[sentence-file-is-open $fpath]} {
+        sentence-do-highlight $w $fpath
+    } else {
+        sentence-report-fill $w $fpath
+        if {[winfo exists $w.thr.s1]} { focus $w.thr.s1 }
+    }
 }
 
 # Current cursor line in the editor, if $fpath is the file currently open
@@ -992,9 +1337,20 @@ proc synonyms-dialog {word} {
 }
 
 # Prompts for a word (typed manually, e.g. from the Structure Analysis
-# dialog) and opens synonyms-dialog for it.
+# dialog) and opens synonyms-dialog for it - unless a single word (no
+# whitespace) is already selected in the editor, in which case that word is
+# used directly and the prompt is skipped entirely. A multi-word selection
+# is left alone (falls back to prompting), same as its TUI counterpart
+# (tui-sel-single-word).
 proc synonyms-prompt {} {
-    set word [string trim [input-dialog [t br_synonyms_title] [t br_synonyms_prompt]]]
+    set word ""
+    catch {
+        set _sel [[active-ed] get sel.first sel.last]
+        if {$_sel ne "" && ![regexp {\s} $_sel]} { set word $_sel }
+    }
+    if {$word eq ""} {
+        set word [string trim [input-dialog [t br_synonyms_title] [t br_synonyms_prompt]]]
+    }
     if {$word ne ""} { synonyms-dialog $word }
 }
 
@@ -1314,7 +1670,7 @@ proc tui-word-occurrences {fpath rows cols} {
     }
 }
 
-proc tui-analyse-dialog {fpath rows cols {curline 0}} {
+proc tui-analyse-dialog {fpath rows cols {curline 0} {presel ""}} {
     set data [analyse-data $fpath]
     if {$data eq {}} return
     lassign $data total nsec sdata
@@ -1378,8 +1734,11 @@ proc tui-analyse-dialog {fpath rows cols {curline 0}} {
             o       { tui-spellcheck-dialog $fpath $rows $cols
                       if {$::tui_rep_jump ne ""} { break }
                       puts -nonewline "\033\[2J\033\[H"; flush stdout }
-            y       { set _word [string trim [tui-prompt [t br_synonyms_prompt] $rows $cols]]
-                      puts -nonewline "\033\[2J\033\[H"; flush stdout
+            y       { set _word $presel
+                      if {$_word eq ""} {
+                          set _word [string trim [tui-prompt [t br_synonyms_prompt] $rows $cols]]
+                          puts -nonewline "\033\[2J\033\[H"; flush stdout
+                      }
                       if {$_word ne ""} {
                           tui-synonyms-dialog $_word $rows $cols
                           puts -nonewline "\033\[2J\033\[H"; flush stdout

@@ -84,13 +84,79 @@ proc profile-config-update-profile {w} {
     }
     set ::profile_config_blink_cursor $cur_bl
 
+    set cur_sl $::cfg_status_left
+    if {[dict exists $::cfg_profiles $profile status_left]} {
+        set cur_sl [dict get $::cfg_profiles $profile status_left]
+    }
+    $w.tab_display.statusbar_sec.fleft.entry delete 0 end
+    $w.tab_display.statusbar_sec.fleft.entry insert 0 $cur_sl
+
+    set cur_sc $::cfg_status_center
+    if {[dict exists $::cfg_profiles $profile status_center]} {
+        set cur_sc [dict get $::cfg_profiles $profile status_center]
+    }
+    $w.tab_display.statusbar_sec.fcenter.entry delete 0 end
+    $w.tab_display.statusbar_sec.fcenter.entry insert 0 $cur_sc
+
+    set cur_sr $::cfg_status_right
+    if {[dict exists $::cfg_profiles $profile status_right]} {
+        set cur_sr [dict get $::cfg_profiles $profile status_right]
+    }
+    $w.tab_display.statusbar_sec.fright.entry delete 0 end
+    $w.tab_display.statusbar_sec.fright.entry insert 0 $cur_sr
+
     set idx [lsearch -exact [lsort [font families]] $cur_font]
     $w.tab_fonts.fonts selection clear 0 end
     if {$idx >= 0} { $w.tab_fonts.fonts selection set $idx; $w.tab_fonts.fonts see $idx }
 }
 
+# Rebuild the four profile-name dropdowns (three sharing ::profile_config_profile
+# on the Profile/Fonts/Display tabs, one for ::profile_config_default_prof on
+# the Profile tab's Global Settings section) from the current set of profiles.
+# tk_optionMenu builds its menu once at creation time, so adding a key to
+# ::cfg_profiles at runtime (profile-config-new-profile) needs this to show up.
+proc profile-config-rebuild-profile-menus {w} {
+    set profiles [lsort [dict keys $::cfg_profiles]]
+    foreach {path var} [list \
+        $w.tab_profile.profile.fprof.om       ::profile_config_profile \
+        $w.tab_fonts.profile.fprof.om         ::profile_config_profile \
+        $w.tab_display.statusbar_sec.fprof.om ::profile_config_profile \
+        $w.tab_profile.global.fprof.om        ::profile_config_default_prof \
+    ] {
+        set menu [$path cget -menu]
+        $menu delete 0 end
+        foreach p $profiles {
+            $menu add radiobutton -label $p -variable $var -value $p
+        }
+    }
+}
+
+# "New..." button next to the profile selector (Profile tab). Profile names
+# become raw [name] INI section headers (ini-load matches them with \w+, see
+# src/config.tcl), so only letters/digits/underscore are accepted - anything
+# else would silently fail to parse as a section on the next launch and leak
+# its keys into whatever profile precedes it in the file.
+proc profile-config-new-profile {w} {
+    set name [string trim [input-dialog [t profile_config_new_profile_title] [t profile_config_new_profile_prompt]]]
+    if {$name eq ""} return
+    if {![regexp {^\w+$} $name]} {
+        info-dialog [t profile_config_new_profile_invalid]
+        return
+    }
+    if {[dict exists $::cfg_profiles $name]} {
+        info-dialog [format [t profile_config_new_profile_exists] $name]
+        return
+    }
+    # Empty profile dict: every per-profile field falls back to the current
+    # global value (same as any other key a profile hasn't set), so the new
+    # profile starts out as a plain copy of whatever is active right now.
+    dict set ::cfg_profiles $name {}
+    profile-config-rebuild-profile-menus $w
+    set ::profile_config_profile $name
+}
+
 proc config-tab-switch {w tab} {
-    pack forget $w.tab_profile $w.tab_fonts $w.tab_timer $w.tab_misc $w.tab_display $w.tab_schemes
+    pack forget $w.tab_profile $w.tab_fonts $w.tab_timer $w.tab_misc_wrap $w.tab_display $w.tab_schemes
     $w.tabs.profile configure -fg $::fg_bar -bg $::bg
     $w.tabs.fonts   configure -fg $::fg_bar -bg $::bg
     $w.tabs.timer   configure -fg $::fg_bar -bg $::bg
@@ -113,7 +179,7 @@ proc config-tab-switch {w tab} {
         pack $w.tab_timer -fill both -expand 1 -padx 8 -pady 8
         $w.tabs.timer configure -fg $::fg -bg $::bg_sel
     } else {
-        pack $w.tab_misc -fill both -expand 1 -padx 8 -pady 8
+        pack $w.tab_misc_wrap -fill both -expand 1 -padx 8 -pady 8
         $w.tabs.misc configure -fg $::fg -bg $::bg_sel
     }
 }
@@ -168,10 +234,55 @@ proc profile-config-dialog {} {
     frame $w.tab_profile -bg $::bg
     frame $w.tab_fonts -bg $::bg
     frame $w.tab_timer -bg $::bg
-    frame $w.tab_misc -bg $::bg
     frame $w.tab_display -bg $::bg
     frame $w.tab_schemes -bg $::bg
     pack $w.tab_profile -fill both -expand 1 -padx 8 -pady 8
+
+    # Misc tab: scrollable, unlike the other five - it has grown into the
+    # largest tab (autosave + a long behaviour_sec list) and the dialog's own
+    # height is fixed once at the bottom of this proc (via `wm geometry`,
+    # which disables Tk's automatic resize-to-fit-content for later tab
+    # switches) based on whichever tab is visible at that moment (Profile).
+    # Switching to Misc afterward doesn't resize the window, so once its
+    # content grew taller than the Profile tab's, the bottom rows were simply
+    # clipped below the window edge with no way to reach them. tab_misc_wrap
+    # (a canvas + scrollbar) is what config-tab-switch packs/forgets now;
+    # The content frame moves from $w.tab_misc to $w.tab_misc_wrap.canvas.tab_misc
+    # (every .tab_misc.* child path below was updated to match) - a canvas can
+    # only host a window item that is its own child or the child of one of its
+    # descendants, so the frame has to actually live under the canvas, not
+    # just be logically "inside" it.
+    frame $w.tab_misc_wrap -bg $::bg
+    canvas $w.tab_misc_wrap.canvas -bg $::bg -highlightthickness 0 \
+        -yscrollcommand [list $w.tab_misc_wrap.vsb set]
+    scrollbar $w.tab_misc_wrap.vsb -orient vertical -bg $::bg_bar \
+        -command [list $w.tab_misc_wrap.canvas yview]
+    pack $w.tab_misc_wrap.vsb -side right -fill y
+    pack $w.tab_misc_wrap.canvas -side left -fill both -expand 1
+    frame $w.tab_misc_wrap.canvas.tab_misc -bg $::bg
+    set misc_win [$w.tab_misc_wrap.canvas create window 0 0 -anchor nw -window $w.tab_misc_wrap.canvas.tab_misc]
+    # Escaped brackets so `bbox all`/the %-substitutions are re-evaluated by
+    # Tk at event-fire time, not baked in once as a fixed value right now
+    # (when the content isn't laid out yet) - a plain [list ...] here would
+    # evaluate its nested [... bbox all] immediately instead of deferring it.
+    bind $w.tab_misc_wrap.canvas.tab_misc <Configure> \
+        "$w.tab_misc_wrap.canvas configure -scrollregion \[$w.tab_misc_wrap.canvas bbox all\]"
+    bind $w.tab_misc_wrap.canvas <Configure> \
+        [list $w.tab_misc_wrap.canvas itemconfigure $misc_win -width %w]
+    bind $w.tab_misc_wrap.canvas <MouseWheel> \
+        "$w.tab_misc_wrap.canvas yview scroll \[expr {-1 * (%D / 120)}\] units"
+    bind $w.tab_misc_wrap.canvas <Button-4> "$w.tab_misc_wrap.canvas yview scroll -1 units"
+    bind $w.tab_misc_wrap.canvas <Button-5> "$w.tab_misc_wrap.canvas yview scroll  1 units"
+    # Requested height only - $w.tab_misc_wrap is packed with -fill both
+    # -expand 1 (in config-tab-switch), and the dialog's actual window size is
+    # fixed once, near the bottom of this proc, from whatever is packed at
+    # that moment (the Profile tab only - Misc's wrapper isn't packed yet).
+    # So in practice the canvas ends up exactly as tall as the Profile tab
+    # made the window, whatever that is, and never any taller: this -height
+    # is what it requests before that happens (matters if Misc is ever made
+    # the tab shown at dialog-open time), and screenheight-260 keeps it
+    # sane even then, on a small display, if the Profile tab ever shrinks.
+    $w.tab_misc_wrap.canvas configure -height [expr {min(420, [winfo screenheight $w] - 260)}]
 
     # --- Profile tab content ---
     # --- Global settings frame ---
@@ -229,6 +340,9 @@ proc profile-config-dialog {} {
     }
     pack $w.tab_profile.profile.fprof.lbl -side left -padx {0 8}
     pack $w.tab_profile.profile.fprof.om -side left -fill x -expand 1 -padx {8 0}
+    button $w.tab_profile.profile.fprof.new -text [t profile_config_new_profile] -font $::font_sm \
+        -bg $::bg_bar -fg $::fg_bar -command [list profile-config-new-profile $w]
+    pack $w.tab_profile.profile.fprof.new -side left -padx {8 0}
 
     # Margin width row
     frame $w.tab_profile.fmarginw -bg $::bg
@@ -369,10 +483,10 @@ proc profile-config-dialog {} {
     pack $w.tab_fonts.fsize -fill x -padx 12 -pady 4
     label $w.tab_fonts.fsize.lbl -text [t profile_config_size] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
     spinbox $w.tab_fonts.fsize.spin -from 6 -to 72 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg -command {
-        set font [.profile_config.tab_fonts.ffont.entry get]
-        set size [.profile_config.tab_fonts.fsize.spin get]
-        if {$font ne "" && $size ne ""} {
-            catch {.profile_config.tab_fonts.preview configure -font [list $font $size] -text "Sample Text - $font"}
+        set font_val [.profile_config.tab_fonts.ffont.entry get]
+        set size_val [.profile_config.tab_fonts.fsize.spin get]
+        if {$font_val ne "" && $size_val ne ""} {
+            catch {.profile_config.tab_fonts.preview configure -font [list $font_val $size_val] -text "Sample Text - $font_val"}
         }
     }
     pack $w.tab_fonts.fsize.lbl -side left
@@ -384,26 +498,26 @@ proc profile-config-dialog {} {
             set font_var [%W get [lindex $sel 0]]
             .profile_config.tab_fonts.ffont.entry delete 0 end
             .profile_config.tab_fonts.ffont.entry insert 0 $font_var
-            set size [.profile_config.tab_fonts.fsize.spin get]
-            if {$size ne ""} {
-                .profile_config.tab_fonts.preview configure -font [list $font_var $size] -text "Sample Text - $font_var"
+            set size_val [.profile_config.tab_fonts.fsize.spin get]
+            if {$size_val ne ""} {
+                .profile_config.tab_fonts.preview configure -font [list $font_var $size_val] -text "Sample Text - $font_var"
             }
         }
     }
 
     bind $w.tab_fonts.ffont.entry <KeyRelease> {
-        set font [.profile_config.tab_fonts.ffont.entry get]
-        set size [.profile_config.tab_fonts.fsize.spin get]
-        if {$font ne "" && $size ne ""} {
-            catch {.profile_config.tab_fonts.preview configure -font [list $font $size] -text "Sample Text - $font"}
+        set font_val [.profile_config.tab_fonts.ffont.entry get]
+        set size_val [.profile_config.tab_fonts.fsize.spin get]
+        if {$font_val ne "" && $size_val ne ""} {
+            catch {.profile_config.tab_fonts.preview configure -font [list $font_val $size_val] -text "Sample Text - $font_val"}
         }
     }
 
     bind $w.tab_fonts.fsize.spin <KeyRelease> {
-        set font [.profile_config.tab_fonts.ffont.entry get]
-        set size [.profile_config.tab_fonts.fsize.spin get]
-        if {$font ne "" && $size ne ""} {
-            catch {.profile_config.tab_fonts.preview configure -font [list $font $size] -text "Sample Text - $font"}
+        set font_val [.profile_config.tab_fonts.ffont.entry get]
+        set size_val [.profile_config.tab_fonts.fsize.spin get]
+        if {$font_val ne "" && $size_val ne ""} {
+            catch {.profile_config.tab_fonts.preview configure -font [list $font_val $size_val] -text "Sample Text - $font_val"}
         }
     }
 
@@ -469,116 +583,116 @@ proc profile-config-dialog {} {
     pack $w.tab_timer.timer_sec.show.check -side left -padx {8 2}
 
     # --- Misc tab content ---
-    frame $w.tab_misc.autosave_sec -relief ridge -borderwidth 2 -bg $::bg
-    pack $w.tab_misc.autosave_sec -fill x -padx 0 -pady 8
-    label $w.tab_misc.autosave_sec.title -text [t autosave_section] -font $::font_sm -fg $::fg_bar -bg $::bg
-    pack $w.tab_misc.autosave_sec.title -anchor w -padx 8 -pady {4 2}
+    frame $w.tab_misc_wrap.canvas.tab_misc.autosave_sec -relief ridge -borderwidth 2 -bg $::bg
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec -fill x -padx 0 -pady 8
+    label $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.title -text [t autosave_section] -font $::font_sm -fg $::fg_bar -bg $::bg
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.title -anchor w -padx 8 -pady {4 2}
 
-    frame $w.tab_misc.autosave_sec.enabled -bg $::bg
-    pack $w.tab_misc.autosave_sec.enabled -fill x -padx 12 -pady 4
-    label $w.tab_misc.autosave_sec.enabled.lbl -text [t autosave_enabled] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
-    checkbutton $w.tab_misc.autosave_sec.enabled.check -variable profile_config_autosave_enabled -font $::font_sm -bg $::bg -fg $::fg \
+    frame $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.enabled -bg $::bg
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.enabled -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.enabled.lbl -text [t autosave_enabled] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
+    checkbutton $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.enabled.check -variable profile_config_autosave_enabled -font $::font_sm -bg $::bg -fg $::fg \
         -selectcolor $::bg_sel -activebackground $::bg -activeforeground $::fg \
         -borderwidth 1 -relief raised -highlightthickness 1 -highlightbackground $::fg_bar
-    pack $w.tab_misc.autosave_sec.enabled.lbl -side left
-    pack $w.tab_misc.autosave_sec.enabled.check -side left -padx {8 2}
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.enabled.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.enabled.check -side left -padx {8 2}
 
-    frame $w.tab_misc.autosave_sec.interval -bg $::bg
-    pack $w.tab_misc.autosave_sec.interval -fill x -padx 12 -pady 4
-    label $w.tab_misc.autosave_sec.interval.lbl -text [t autosave_interval] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
-    spinbox $w.tab_misc.autosave_sec.interval.spin -from 1 -to 60 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
-    pack $w.tab_misc.autosave_sec.interval.lbl -side left
-    pack $w.tab_misc.autosave_sec.interval.spin -side left -padx {8 0}
+    frame $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval -bg $::bg
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval.lbl -text [t autosave_interval] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
+    spinbox $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval.spin -from 1 -to 60 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval.spin -side left -padx {8 0}
 
     set ::profile_config_autosave_enabled $::cfg_autosave_enabled
-    $w.tab_misc.autosave_sec.interval.spin set $::cfg_autosave_interval
+    $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval.spin set $::cfg_autosave_interval
 
     # --- Behaviour section ---
-    frame $w.tab_misc.behaviour_sec -relief ridge -borderwidth 2 -bg $::bg
-    pack $w.tab_misc.behaviour_sec -fill x -padx 0 -pady 8
-    label $w.tab_misc.behaviour_sec.title -text [t config_behaviour_section] -font $::font_sm -fg $::fg_bar -bg $::bg
-    pack $w.tab_misc.behaviour_sec.title -anchor w -padx 8 -pady {4 2}
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec -relief ridge -borderwidth 2 -bg $::bg
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec -fill x -padx 0 -pady 8
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.title -text [t config_behaviour_section] -font $::font_sm -fg $::fg_bar -bg $::bg
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.title -anchor w -padx 8 -pady {4 2}
 
     # docs_dir row (entry + browse button)
-    frame $w.tab_misc.behaviour_sec.fdocs -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.fdocs -fill x -padx 12 -pady 4
-    label $w.tab_misc.behaviour_sec.fdocs.lbl -text [t config_docs_dir] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    entry $w.tab_misc.behaviour_sec.fdocs.entry -width 32 -font $::font_sm -bg $::bg_bar -fg $::fg \
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.lbl -text [t config_docs_dir] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    entry $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.entry -width 32 -font $::font_sm -bg $::bg_bar -fg $::fg \
         -insertbackground $::fg -selectbackground $::bg_sel -selectforeground $::fg
-    button $w.tab_misc.behaviour_sec.fdocs.btn -text [t config_browse] -font $::font_sm \
+    button $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.btn -text [t config_browse] -font $::font_sm \
         -bg $::bg_bar -fg $::fg_bar -padx 4 \
         -command {
             set d [tk_chooseDirectory -initialdir [expr {$::cfg_docs_dir ne "" \
                 ? [tilde-expand $::cfg_docs_dir] : $::DOCS_DIR_DEFAULT}] \
                 -title "Documents folder" -parent .profile_config]
             if {$d ne ""} {
-                .profile_config.tab_misc.behaviour_sec.fdocs.entry delete 0 end
-                .profile_config.tab_misc.behaviour_sec.fdocs.entry insert 0 \
+                .profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.entry delete 0 end
+                .profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.entry insert 0 \
                     [string map [list $::HOME_DIR ~] $d]
             }
         }
-    pack $w.tab_misc.behaviour_sec.fdocs.lbl -side left
-    pack $w.tab_misc.behaviour_sec.fdocs.entry -side left -fill x -expand 1 -padx {4 4}
-    pack $w.tab_misc.behaviour_sec.fdocs.btn  -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.entry -side left -fill x -expand 1 -padx {4 4}
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.btn  -side left
 
     # browser file filter row (entry)
-    frame $w.tab_misc.behaviour_sec.ffilter -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.ffilter -fill x -padx 12 -pady 4
-    label $w.tab_misc.behaviour_sec.ffilter.lbl -text [t config_browser_filter] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    entry $w.tab_misc.behaviour_sec.ffilter.entry -width 32 -font $::font_sm -bg $::bg_bar -fg $::fg \
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter.lbl -text [t config_browser_filter] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    entry $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter.entry -width 32 -font $::font_sm -bg $::bg_bar -fg $::fg \
         -insertbackground $::fg -selectbackground $::bg_sel -selectforeground $::fg
-    pack $w.tab_misc.behaviour_sec.ffilter.lbl -side left
-    pack $w.tab_misc.behaviour_sec.ffilter.entry -side left -fill x -expand 1 -padx {4 4}
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter.entry -side left -fill x -expand 1 -padx {4 4}
 
     # show all files / bypass filter row (checkbox)
-    frame $w.tab_misc.behaviour_sec.fshowall -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.fshowall -fill x -padx 12 -pady 3
-    label $w.tab_misc.behaviour_sec.fshowall.lbl -text [t config_browser_show_all] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    checkbutton $w.tab_misc.behaviour_sec.fshowall.check -variable profile_config_browser_show_all \
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fshowall -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fshowall -fill x -padx 12 -pady 3
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fshowall.lbl -text [t config_browser_show_all] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    checkbutton $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fshowall.check -variable profile_config_browser_show_all \
         -font $::font_sm -bg $::bg -fg $::fg \
         -selectcolor $::bg_sel -activebackground $::bg -activeforeground $::fg \
         -borderwidth 1 -relief raised -highlightthickness 1 -highlightbackground $::fg_bar
-    pack $w.tab_misc.behaviour_sec.fshowall.lbl -side left
-    pack $w.tab_misc.behaviour_sec.fshowall.check -side left -padx {8 2}
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fshowall.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fshowall.check -side left -padx {8 2}
 
     # browse subfolders row (checkbox)
-    frame $w.tab_misc.behaviour_sec.fsubdirs -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.fsubdirs -fill x -padx 12 -pady 3
-    label $w.tab_misc.behaviour_sec.fsubdirs.lbl -text [t config_browser_subdirs] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    checkbutton $w.tab_misc.behaviour_sec.fsubdirs.check -variable profile_config_browser_subdirs \
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fsubdirs -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fsubdirs -fill x -padx 12 -pady 3
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fsubdirs.lbl -text [t config_browser_subdirs] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    checkbutton $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fsubdirs.check -variable profile_config_browser_subdirs \
         -font $::font_sm -bg $::bg -fg $::fg \
         -selectcolor $::bg_sel -activebackground $::bg -activeforeground $::fg \
         -borderwidth 1 -relief raised -highlightthickness 1 -highlightbackground $::fg_bar
-    pack $w.tab_misc.behaviour_sec.fsubdirs.lbl -side left
-    pack $w.tab_misc.behaviour_sec.fsubdirs.check -side left -padx {8 2}
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fsubdirs.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fsubdirs.check -side left -padx {8 2}
 
     # repetition scope row (spinbox)
-    frame $w.tab_misc.behaviour_sec.frpscope -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.frpscope -fill x -padx 12 -pady 4
-    label $w.tab_misc.behaviour_sec.frpscope.lbl -text [t config_repetition_scope] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    spinbox $w.tab_misc.behaviour_sec.frpscope.spin -from 10 -to 500 -increment 10 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
-    pack $w.tab_misc.behaviour_sec.frpscope.lbl -side left
-    pack $w.tab_misc.behaviour_sec.frpscope.spin -side left -padx {8 0}
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope.lbl -text [t config_repetition_scope] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    spinbox $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope.spin -from 10 -to 500 -increment 10 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope.spin -side left -padx {8 0}
 
     # hidden repetition min. word length row (spinbox)
-    frame $w.tab_misc.behaviour_sec.frpminlen -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.frpminlen -fill x -padx 12 -pady 4
-    label $w.tab_misc.behaviour_sec.frpminlen.lbl -text [t config_repetition_min_len] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    spinbox $w.tab_misc.behaviour_sec.frpminlen.spin -from 3 -to 12 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
-    pack $w.tab_misc.behaviour_sec.frpminlen.lbl -side left
-    pack $w.tab_misc.behaviour_sec.frpminlen.spin -side left -padx {8 0}
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen.lbl -text [t config_repetition_min_len] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    spinbox $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen.spin -from 3 -to 12 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen.spin -side left -padx {8 0}
 
-    $w.tab_misc.behaviour_sec.frpscope.spin  set $::cfg_repetition_scope
-    $w.tab_misc.behaviour_sec.frpminlen.spin set $::cfg_repetition_min_len
+    $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope.spin  set $::cfg_repetition_scope
+    $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen.spin set $::cfg_repetition_min_len
 
     # spell-check dictionary language row (entry)
-    frame $w.tab_misc.behaviour_sec.fspelllang -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.fspelllang -fill x -padx 12 -pady 4
-    label $w.tab_misc.behaviour_sec.fspelllang.lbl -text [t config_spell_lang] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    entry $w.tab_misc.behaviour_sec.fspelllang.entry -width 12 -font $::font_sm -bg $::bg_bar -fg $::fg \
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang.lbl -text [t config_spell_lang] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    entry $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang.entry -width 12 -font $::font_sm -bg $::bg_bar -fg $::fg \
         -insertbackground $::fg -selectbackground $::bg_sel -selectforeground $::fg
-    pack $w.tab_misc.behaviour_sec.fspelllang.lbl -side left
-    pack $w.tab_misc.behaviour_sec.fspelllang.entry -side left -padx {4 4}
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang.entry -side left -padx {4 4}
 
     # Boolean behaviour options
     foreach {fname key var} {
@@ -593,21 +707,33 @@ proc profile-config-dialog {} {
         fcrestore config_cursor_restore       profile_config_cursor_restore
         ftocpin   config_toc_pinned           profile_config_toc_pinned
     } {
-        frame $w.tab_misc.behaviour_sec.$fname -bg $::bg
-        pack  $w.tab_misc.behaviour_sec.$fname -fill x -padx 12 -pady 3
-        label $w.tab_misc.behaviour_sec.$fname.lbl -text [t $key] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-        checkbutton $w.tab_misc.behaviour_sec.$fname.check -variable $var \
+        frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.$fname -bg $::bg
+        pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.$fname -fill x -padx 12 -pady 3
+        label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.$fname.lbl -text [t $key] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+        checkbutton $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.$fname.check -variable $var \
             -font $::font_sm -bg $::bg -fg $::fg \
             -selectcolor $::bg_sel -activebackground $::bg -activeforeground $::fg \
             -borderwidth 1 -relief raised -highlightthickness 1 -highlightbackground $::fg_bar
-        pack $w.tab_misc.behaviour_sec.$fname.lbl -side left
-        pack $w.tab_misc.behaviour_sec.$fname.check -side left -padx {8 2}
+        pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.$fname.lbl -side left
+        pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.$fname.check -side left -padx {8 2}
     }
 
+    # Cursor/daily-stats key mode ("path"/"name", see state-key in state.tcl) - a plain
+    # internal token, not a translated label (unlike timer_type's tk_optionMenu, which
+    # stores the translated string itself - a locale-coupling quirk not worth repeating
+    # here; mirrors profile_config_language's untranslated-token pattern instead).
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode -fill x -padx 12 -pady 3
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode.lbl -text [t config_cursor_key_mode] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    tk_optionMenu $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode.om ::profile_config_cursor_key_mode path name
+    $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode.om configure -bg $::bg_bar -fg $::fg_bar -activebackground $::bg_sel -activeforeground $::fg -borderwidth 1 -highlightthickness 0
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode.om -side left -padx {8 2}
+
     # Load behaviour values
-    $w.tab_misc.behaviour_sec.fdocs.entry insert 0 $::cfg_docs_dir
-    $w.tab_misc.behaviour_sec.ffilter.entry insert 0 $::cfg_browser_filter
-    $w.tab_misc.behaviour_sec.fspelllang.entry insert 0 $::cfg_spell_lang
+    $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.entry insert 0 $::cfg_docs_dir
+    $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter.entry insert 0 $::cfg_browser_filter
+    $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang.entry insert 0 $::cfg_spell_lang
     set ::profile_config_browser_show_all $::cfg_browser_show_all
     set ::profile_config_browser_subdirs  $::cfg_browser_subdirs
     set ::profile_config_bar_show       $::cfg_bar_show
@@ -619,6 +745,7 @@ proc profile-config-dialog {} {
     set ::profile_config_hemingway      $::cfg_hemingway_mode
     set ::profile_config_split_shrink   $::cfg_split_shrink_margin
     set ::profile_config_cursor_restore $::cfg_cursor_restore
+    set ::profile_config_cursor_key_mode $::cfg_cursor_key_mode
     set ::profile_config_toc_pinned     $::cfg_toc_pinned
 
     # --- Display tab content ---
@@ -626,6 +753,17 @@ proc profile-config-dialog {} {
     pack $w.tab_display.statusbar_sec -fill x -padx 0 -pady 8
     label $w.tab_display.statusbar_sec.title -text [t config_statusbar_section] -font $::font_sm -fg $::fg_bar -bg $::bg
     pack $w.tab_display.statusbar_sec.title -anchor w -padx 8 -pady {4 2}
+
+    # Per-profile, like the Profile/Fonts tabs: shares ::profile_config_profile,
+    # so switching the selector on any of those tabs also refreshes these
+    # fields (via profile-config-update-profile).
+    frame $w.tab_display.statusbar_sec.fprof -bg $::bg
+    pack $w.tab_display.statusbar_sec.fprof -fill x -padx 12 -pady {0 6}
+    label $w.tab_display.statusbar_sec.fprof.lbl -text [t profile_config_edit_profile] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
+    tk_optionMenu $w.tab_display.statusbar_sec.fprof.om ::profile_config_profile {*}$profiles
+    $w.tab_display.statusbar_sec.fprof.om configure -bg $::bg_bar -fg $::fg_bar -activebackground $::bg_sel -activeforeground $::fg -borderwidth 1 -highlightthickness 0
+    pack $w.tab_display.statusbar_sec.fprof.lbl -side left -padx {0 8}
+    pack $w.tab_display.statusbar_sec.fprof.om -side left -fill x -expand 1 -padx {8 0}
 
     foreach {zone key} {left config_statusbar_left center config_statusbar_center right config_statusbar_right} {
         frame $w.tab_display.statusbar_sec.f$zone -bg $::bg
@@ -686,10 +824,8 @@ proc profile-config-dialog {} {
     pack $w.tab_display.markup_sec.fmdh.lbl -side left
     pack $w.tab_display.markup_sec.fmdh.check -side left -padx {8 2}
 
-    # Load display values
-    $w.tab_display.statusbar_sec.fleft.entry insert 0 $::cfg_status_left
-    $w.tab_display.statusbar_sec.fcenter.entry insert 0 $::cfg_status_center
-    $w.tab_display.statusbar_sec.fright.entry insert 0 $::cfg_status_right
+    # Load display values (status bar zones are per-profile - populated by
+    # profile-config-update-profile below, not here)
     $w.tab_display.editor_sec.fhm.entry insert 0 $::cfg_heading_marker
     $w.tab_display.markup_sec.fcm.entry  insert 0 [marker-val $::cfg_comment_marker]
     $w.tab_display.markup_sec.fbm.entry  insert 0 [marker-val $::cfg_bold_marker]
@@ -787,8 +923,18 @@ proc profile-config-dialog {} {
         -bg $::bg_bar -fg $::fg_bar -width 12 \
         -command {
             set profile $::profile_config_profile
-            set font [.profile_config.tab_fonts.ffont.entry get]
-            set size [.profile_config.tab_fonts.fsize.spin get]
+            # Named font_val/size_val, not font/size: this whole -command
+            # script runs via uplevel #0 (how Tk invokes button commands and
+            # bindings), so an unqualified "set font ..." here would silently
+            # clobber the real global ::font (the active editor font spec
+            # read by br-refresh and everywhere else) instead of creating a
+            # local - exactly what happened before this rename, corrupting
+            # ::font to a bare family name with no size whenever Apply ran
+            # while editing a profile other than the currently active one
+            # (is_current_profile false, so the later "set ::font $f" fixup
+            # a few lines down never got a chance to run).
+            set font_val [.profile_config.tab_fonts.ffont.entry get]
+            set size_val [.profile_config.tab_fonts.fsize.spin get]
             set mw [.profile_config.tab_profile.fmarginw.spin get]
             set mh [.profile_config.tab_profile.fmarginh.spin get]
             set limit_width_en  $::profile_config_limit_width
@@ -809,14 +955,14 @@ proc profile-config-dialog {} {
             set timer_typ $::profile_config_timer_type
             set chrono_shw $::profile_config_chrono_show
             set autosave_en  $::profile_config_autosave_enabled
-            set autosave_int [.profile_config.tab_misc.autosave_sec.interval.spin get]
-            set docs_dir    [.profile_config.tab_misc.behaviour_sec.fdocs.entry get]
-            set browser_filter [.profile_config.tab_misc.behaviour_sec.ffilter.entry get]
+            set autosave_int [.profile_config.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval.spin get]
+            set docs_dir    [.profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.entry get]
+            set browser_filter [.profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter.entry get]
             set browser_show_all $::profile_config_browser_show_all
             set browser_subdirs  $::profile_config_browser_subdirs
-            set repetition_scope   [.profile_config.tab_misc.behaviour_sec.frpscope.spin get]
-            set repetition_min_len [.profile_config.tab_misc.behaviour_sec.frpminlen.spin get]
-            set spell_lang  [.profile_config.tab_misc.behaviour_sec.fspelllang.entry get]
+            set repetition_scope   [.profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope.spin get]
+            set repetition_min_len [.profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen.spin get]
+            set spell_lang  [.profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang.entry get]
             set spell_highlight    $::profile_config_spell_highlight
             set repetition_hidden  $::profile_config_repetition_hidden
             set ignore_comments    $::profile_config_analysis_ignore_comments
@@ -826,6 +972,7 @@ proc profile-config-dialog {} {
             set hemingway   $::profile_config_hemingway
             set split_shrink $::profile_config_split_shrink
             set cursor_restore $::profile_config_cursor_restore
+            set cursor_key_mode $::profile_config_cursor_key_mode
             set toc_pinned $::profile_config_toc_pinned
             set status_l  [.profile_config.tab_display.statusbar_sec.fleft.entry get]
             set status_c  [.profile_config.tab_display.statusbar_sec.fcenter.entry get]
@@ -838,10 +985,10 @@ proc profile-config-dialog {} {
             set strike_m  [.profile_config.tab_display.markup_sec.fsm.entry get]
             set md_heads  $::profile_config_markdown_support
 
-            if {$font eq "" || $size eq "" || $mw eq "" || $mh eq "" || $limit_width_val eq ""} return
+            if {$font_val eq "" || $size_val eq "" || $mw eq "" || $mh eq "" || $limit_width_val eq ""} return
 
-            dict set ::cfg_profiles $profile font_family $font
-            dict set ::cfg_profiles $profile font_size $size
+            dict set ::cfg_profiles $profile font_family $font_val
+            dict set ::cfg_profiles $profile font_size $size_val
             dict set ::cfg_profiles $profile margin_width $mw
             dict set ::cfg_profiles $profile margin_height $mh
             dict set ::cfg_profiles $profile limit_width_enabled $limit_width_en
@@ -873,6 +1020,19 @@ proc profile-config-dialog {} {
             if {$profile eq $def_prof} { set ::cfg_line_numbers $line_numbers }
             dict set ::cfg_profiles $profile block_cursor_gui $block_cursor
             dict set ::cfg_profiles $profile blink_cursor $blink_cursor
+            dict set ::cfg_profiles $profile status_left   $status_l
+            dict set ::cfg_profiles $profile status_center $status_c
+            dict set ::cfg_profiles $profile status_right  $status_r
+            # Same staleness gap as limit_width_enabled/line_numbers above:
+            # the TUI has no profile concept and reads the plain top-level
+            # status_left/center/right keys ini-save writes below, so the
+            # freshly-typed value only reaches it if this profile is about to
+            # become the default one.
+            if {$profile eq $def_prof} {
+                set ::cfg_status_left   $status_l
+                set ::cfg_status_center $status_c
+                set ::cfg_status_right  $status_r
+            }
 
             set is_current_profile [expr {$profile eq $::cfg_profile}]
 
@@ -908,6 +1068,7 @@ proc profile-config-dialog {} {
             set ::cfg_hemingway_mode    $hemingway
             set ::cfg_split_shrink_margin $split_shrink
             set ::cfg_cursor_restore    $cursor_restore
+            set ::cfg_cursor_key_mode   $cursor_key_mode
             set ::cfg_toc_pinned        $toc_pinned
             if {$heading_m ne ""} { set ::cfg_heading_marker $heading_m }
             set ::cfg_comment_marker        [marker-val $comment_m]
@@ -916,9 +1077,6 @@ proc profile-config-dialog {} {
             set ::cfg_underline_marker      [marker-val $under_m]
             set ::cfg_strikethrough_marker  [marker-val $strike_m]
             set ::cfg_markdown_support     $md_heads
-            set ::cfg_status_left   $status_l
-            set ::cfg_status_center $status_c
-            set ::cfg_status_right  $status_r
 
             ini-save
 
@@ -933,6 +1091,7 @@ proc profile-config-dialog {} {
 
             if {$is_current_profile} {
                 profile-apply $profile
+                if {[winfo exists .ed.t]} { gui-status-update }
                 set f [list $::cfg_font_family $::cfg_font_size]
                 set ::font $f
                 catch {.br.mid.lst configure -font $f}

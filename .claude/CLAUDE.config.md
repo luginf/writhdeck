@@ -34,4 +34,6 @@ Hand-rolled JSON (no external parser):
 
 **Repetition detection (`[behaviour]`)** — `repetition_scope` (default `100`, word distance checked in each direction), `repetition_min_len` (default `4`, minimum word length for hidden-substring checks), `repetition_hidden` (boolean, default `no`, enables the hidden-substring tier). See `find-repetitions` in `src/analysis.tcl` and the Repetitions dialog (`repetitions-dialog` GUI / `tui-repetitions-dialog` TUI).
 
+**Sentence length (`[behaviour]`)** - `sentence_short_max` (default `7`) and `sentence_long_min` (default `16`), word thresholds of the sentence-length tool (`sentence-dialog` in `src/analysis.tcl`, see `CLAUDE.editor.md`). Invalid/non-integer values are ignored on load. Same keys in the web version's INI.
+
 **`key_toc_pinned` (`[keys]`)** — default `Control-Shift-F11`; toggles the pinned TOC side panel (`toc-panel-toggle`) independently of `key_toc` (F11).

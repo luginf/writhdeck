@@ -149,6 +149,7 @@ Since cursor positions and daily stats are keyed by absolute file path, using a 
 | ------------------------- | --------- | --------------------------------------------------------------------------------------------------- |
 | `autosave_enabled`        | `yes`     | Periodic autosave of unsaved work; `no` to disable                                                  |
 | `autosave_interval`       | `1`       | Autosave interval in minutes (1–60)                                                                 |
+| `cursor_stats_interval`   | `2`       | Seconds between updates of the `cursor_percent`/`cursor_chars`/`cursor_words` status tokens (`0` = every refresh; raise on slow machines) |
 
 ### `[keys]`
 
@@ -283,6 +284,7 @@ Press **ESC** while editing to enter a command mode. This provides quick access 
 | **t** | Toggle timer (countdown or stopwatch) |
 | **s** | Show daily writing statistics (full-screen) |
 | **w** | Show word occurrences in document (full-screen) |
+| **a** | Analysis tools menu: structure, repetitions, word occurrences, occurrences by chapter, sentence length (short/medium/long highlight + percentages per chapter), spelling, synonyms |
 | **y** | Show synonyms for the word under the cursor (requires a Mythes thesaurus, e.g. `mythes-fr`) |
 | **q** | Quit / close file (with save prompt if unsaved) |
 | **Other keys** | Exit modal, return to normal text entry |
@@ -667,6 +669,7 @@ Les positions de curseur et les statistiques quotidiennes étant indexées par c
 | ------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------- |
 | `autosave_enabled`        | `yes`    | Sauvegarde automatique périodique des modifications non sauvegardées ; `no` pour désactiver                          |
 | `autosave_interval`       | `1`      | Intervalle de sauvegarde en minutes (1–60)                                                                           |
+| `cursor_stats_interval`   | `2`      | Secondes entre deux mises à jour des jetons `cursor_percent`/`cursor_chars`/`cursor_words` (`0` = à chaque rafraîchissement ; à augmenter sur machine lente) |
 
 ### `[keys]`
 
@@ -803,6 +806,7 @@ Appuyer sur **ESC** pendant l'édition pour entrer en mode commande. Cela donne 
 | **t** | Basculer la minuterie (compte à rebours ou chronomètre) |
 | **s** | Afficher les stats d'écriture journalières (plein écran) |
 | **w** | Afficher les occurrences de mots du document (plein écran) |
+| **a** | Menu des outils d'analyse : structure, répétitions, occurrences de mots, occurrences par chapitre, longueur des phrases (surlignage courtes/moyennes/longues + pourcentages par chapitre), orthographe, synonymes |
 | **y** | Afficher les synonymes du mot sous le curseur (nécessite un thésaurus Mythes, ex. `mythes-fr`) |
 | **q** | Quitter / fermer le fichier courant (avec prompt de sauvegarde si non sauvegardé) |
 | **Autres touches** | Quitter le mode modal, revenir à l'édition normale |

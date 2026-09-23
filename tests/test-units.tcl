@@ -213,6 +213,61 @@ check    "filter no glob expansion"   {[br-filter-match "draft.txt"] == 0}
 set ::br_type_filter ""
 
 # ================================================================================
+# tui-cursor-stats (cursor_percent/cursor_chars/cursor_words) and its throttle
+# ================================================================================
+set _lines {"one two" "three four five" "six"}
+set ::cfg_cursor_stats_interval 0
+check-eq "cursor stats realtime"      [tui-cursor-stats $_lines 2 5 6 doc] {50 13 3}
+check-eq "cursor stats at start"      [tui-cursor-stats $_lines 1 0 6 doc] {0 0 0}
+check-eq "cursor stats empty doc"     [tui-cursor-stats {""} 1 0 0 doc] {0 0 0}
+
+# Throttled: within the interval the cached scan is served (and the stale flag
+# raised, so the input loop wakes up to refresh it), a different document is
+# scanned at once, and an expired cache is scanned again.
+set ::cfg_cursor_stats_interval 60
+set ::cstat_at 0
+tui-cursor-stats $_lines 2 5 6 doc
+check-eq "throttle first call scans"  [tui-cursor-stats $_lines 2 5 6 doc] {50 13 3}
+check-eq "throttle served flag"       $::cstat_stale 1
+check-eq "throttle serves cache"      [tui-cursor-stats $_lines 3 3 6 doc] {50 13 3}
+check-eq "throttle new doc rescans"   [tui-cursor-stats $_lines 3 3 6 other] {100 27 6}
+check-eq "throttle rescan clears flag" $::cstat_stale 0
+set ::cstat_at [expr {[cstat-now] - 61000}]
+check-eq "throttle expired rescans"   [tui-cursor-stats $_lines 1 3 6 other] {17 3 1}
+# A slow scan stretches the interval (10x its cost) beyond the configured one.
+set ::cfg_cursor_stats_interval 1
+set ::cstat_cost 500
+check-eq "throttle adaptive wait"     [cstat-wait] 5000
+set ::cfg_cursor_stats_interval 2
+set ::cstat_cost 0
+
+# ================================================================================
+# Sentence length (sentence-split-line / sentence-class / sentence-stats)
+# ================================================================================
+proc _sw {line} { set r {}; foreach s [sentence-split-line $line] { lappend r [lindex $s 2] }; return $r }
+check-eq "sentence split basic"        [_sw "Un deux trois. Quatre cinq ? Six !"]           {3 2 1}
+check-eq "sentence split offsets"      [sentence-split-line "Ab cd. Ef."]                    {{0 6 2} {7 10 1}}
+check-eq "sentence abbreviation"       [_sw "M. Dupont arrive. Il rit."]                     {3 2}
+check-eq "sentence initial"            [_sw "J. R. Tolkien ecrit. Fin."]                     {4 1}
+check-eq "sentence decimal"            [_sw "Il coute 3.5 euros. Fin."]                      {4 1}
+check-eq "sentence lowercase tail"     [_sw "- Vraiment ? dit-il. Oui."]                     {2 1}
+check-eq "sentence ellipsis lower"     [_sw "Il hesite... puis part. Fin."]                  {4 1}
+check-eq "sentence ellipsis upper"     [_sw "Il hesite... Puis part."]                       {2 2}
+check-eq "sentence no terminator"      [_sw "Pas de point final"]                            {4}
+check-eq "sentence punct only"         [_sw "... ?!"]                                        {}
+check-eq "sentence empty line"         [_sw ""]                                              {}
+check-eq "sentence closing guillemet"  [sentence-split-line "\u00ab Bonjour. \u00bb Puis. Fin."] {{0 12 1} {13 18 1} {19 23 1}}
+check-eq "sentence class short"        [sentence-class 7 7 16]                               short
+check-eq "sentence class medium"       [sentence-class 8 7 16]                               medium
+check-eq "sentence class medium hi"    [sentence-class 15 7 16]                              medium
+check-eq "sentence class long"         [sentence-class 16 7 16]                              long
+check-eq "sentence class overlap"      [sentence-class 5 7 6]                                short
+set _sc "intro un deux.\n= Ch1 =\nUn. Deux trois quatre cinq six sept huit neuf. Un deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize.\n% commentaire un. deux.\n== Ch2 ==\n"
+lassign [sentence-stats $_sc 7 16] _tot _rows
+check-eq "sentence stats total"        $_tot                                                 {2 1 1}
+check-eq "sentence stats rows"         $_rows                                                {{0 {} 1 0 0} {1 Ch1 1 1 1} {2 Ch2 0 0 0}}
+
+# ================================================================================
 file delete -force $sandbox
 
 if {$errors == 0} {

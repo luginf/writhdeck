@@ -28,15 +28,18 @@ proc recent-rename {old new} {
 }
 
 # --- daily writing stats ------------------------------------------------------
+# Keyed the same way as cursor positions (see state-key in state.tcl / cfg_cursor_key_mode)
+# - "path" (default): the note's normalized absolute path. "name": bare filename only.
 proc daily-open {filepath wc} {
     set filepath [file normalize $filepath]
     set ::session_file $filepath
+    set key [state-key $filepath]
     set today [clock format [clock seconds] -format "%Y-%m-%d"]
     if {!$::state_cache_valid} { state-load }
     set prior 0
-    if {[dict exists $::daily_data $filepath] &&
-        [dict exists [dict get $::daily_data $filepath] $today]} {
-        set prior [dict get [dict get $::daily_data $filepath] $today]
+    if {[dict exists $::daily_data $key] &&
+        [dict exists [dict get $::daily_data $key] $today]} {
+        set prior [dict get [dict get $::daily_data $key] $today]
     }
     set ::session_baseline  [expr {$wc - $prior}]
     set ::session_max_today $prior
@@ -51,18 +54,24 @@ proc daily-today {wc} {
 
 proc daily-update {wc} {
     if {$::session_file eq "" || $::session_baseline < 0} return
+    set key [state-key $::session_file]
     set today [clock format [clock seconds] -format "%Y-%m-%d"]
     set added [daily-today $wc]
-    if {![dict exists $::daily_data $::session_file]} { dict set ::daily_data $::session_file {} }
-    dict set ::daily_data $::session_file $today $added
+    if {![dict exists $::daily_data $key]} { dict set ::daily_data $key {} }
+    dict set ::daily_data $key $today $added
     state-save
 }
 
 proc daily-cleanup {} {
     set today [clock format [clock seconds] -format "%Y-%m-%d"]
+    # Compared via state-key (not the raw path) so a favorite is still recognized under
+    # "name" key mode, where $::daily_data is keyed by filename, not by $::favorites_list's
+    # full paths.
+    set fav_keys {}
+    foreach p $::favorites_list { lappend fav_keys [state-key $p] }
     set new_data {}
     dict for {fp fdata} $::daily_data {
-        if {$fp in $::favorites_list} {
+        if {$fp in $fav_keys} {
             dict set new_data $fp $fdata
         } else {
             if {[dict exists $fdata $today]} {
@@ -74,9 +83,9 @@ proc daily-cleanup {} {
 }
 
 proc daily-clear {filepath} {
-    set filepath [file normalize $filepath]
-    if {[dict exists $::daily_data $filepath]} {
-        dict unset ::daily_data $filepath
+    set key [state-key $filepath]
+    if {[dict exists $::daily_data $key]} {
+        dict unset ::daily_data $key
     }
     state-save
 }
@@ -111,6 +120,8 @@ set ::cfg_browser_subdirs 1
 set ::cfg_repetition_scope   100
 set ::cfg_repetition_min_len 4
 set ::cfg_repetition_hidden  0
+set ::cfg_sentence_short_max 7
+set ::cfg_sentence_long_min  16
 set ::cfg_spell_lang ""
 set ::cfg_spell_highlight 0
 set ::cfg_analysis_ignore_comments 0
@@ -142,8 +153,13 @@ set ::cfg_dark_mode          1
 set ::cfg_key_dark_toggle    "Control-d"
 set ::cfg_browser              1
 set ::cfg_console_center_alert 1
+# tui_mouse: off by default - claims the terminal's own mouse reporting,
+# which usually disables its native click-drag text selection/copy (most
+# terminals let Shift+drag bypass this and select natively regardless)
+set ::cfg_tui_mouse 0
 set ::cfg_line_numbers   0
 set ::cfg_cursor_restore 1
+set ::cfg_cursor_key_mode "path"
 set ::cfg_toc_pinned     0
 set ::cfg_block_cursor_gui     1
 set ::cfg_block_cursor_console 1
@@ -219,6 +235,9 @@ set ::timer_schedule_id    ""
 set ::timer_alert_shown    0
 set ::cfg_autosave_enabled  1
 set ::cfg_autosave_interval 1
+# Minimum seconds between two recomputations of the cursor_percent/cursor_chars/
+# cursor_words status tokens (0 = on every refresh). See cstat-due in common.tcl.
+set ::cfg_cursor_stats_interval 2
 set ::autosave_last_time    0
 set ::autosave_schedule_id  ""
 set ::fullscreen 0
@@ -511,12 +530,16 @@ proc ini-load {} {
                 repetition_scope     { set ::cfg_repetition_scope     $v }
                 repetition_min_len   { set ::cfg_repetition_min_len   $v }
                 repetition_hidden    { set ::cfg_repetition_hidden    [string is true $v] }
+                sentence_short_max   { if {[string is integer -strict $v] && $v >= 1} { set ::cfg_sentence_short_max $v } }
+                sentence_long_min    { if {[string is integer -strict $v] && $v >= 2} { set ::cfg_sentence_long_min  $v } }
                 spell_lang           { set ::cfg_spell_lang           $v }
                 spell_highlight      { set ::cfg_spell_highlight      [string is true $v] }
                 analysis_ignore_comments { set ::cfg_analysis_ignore_comments [string is true $v] }
                 console_center_alert { set ::cfg_console_center_alert [string is true $v] }
+                tui_mouse            { set ::cfg_tui_mouse            [string is true $v] }
                 line_numbers     { set ::cfg_line_numbers   [string is true $v] }
                 cursor_restore   { set ::cfg_cursor_restore [string is true $v] }
+                cursor_key_mode  { set ::cfg_cursor_key_mode [expr {$v eq "name" ? "name" : "path"}] }
                 toc_pinned       { set ::cfg_toc_pinned    [string is true $v] }
                 block_cursor         { set ::cfg_block_cursor_gui     [string is true $v]
                                        set ::cfg_block_cursor_console [string is true $v] }
@@ -589,6 +612,9 @@ proc ini-load {} {
                 tui_col_sel_bg   { set ::cfg_tui_color_sel_bg   $v }
                 autosave_enabled  { set ::cfg_autosave_enabled  [string is true $v] }
                 autosave_interval { set ::cfg_autosave_interval $v }
+                cursor_stats_interval {
+                    if {[string is integer -strict $v] && $v >= 0} { set ::cfg_cursor_stats_interval $v }
+                }
             }
         }
     }
@@ -639,6 +665,10 @@ proc ini-save {} {
     puts $fh "repetition_min_len   = $::cfg_repetition_min_len"
     puts $fh "% repetition_hidden: also flag hidden-substring repetitions (e.g. 'tour' in 'alentours')"
     puts $fh "repetition_hidden    = [expr {$::cfg_repetition_hidden    ? "yes" : "no"}]"
+    puts $fh "% sentence_short_max / sentence_long_min: word thresholds of the sentence-length tool"
+    puts $fh "% (short = up to short_max words, long = long_min words or more, medium = in between)"
+    puts $fh "sentence_short_max   = $::cfg_sentence_short_max"
+    puts $fh "sentence_long_min    = $::cfg_sentence_long_min"
     puts $fh "% spell_lang: hunspell dictionary name (e.g. fr_FR); empty = derive from 'lang'"
     puts $fh "spell_lang           = $::cfg_spell_lang"
     puts $fh "% spell_highlight: underline misspelled words (visible lines only) in the editor"
@@ -652,6 +682,10 @@ proc ini-save {} {
     puts $fh "markdown_support     = [expr {$::cfg_markdown_support     ? "yes" : "no"}]"
     puts $fh "split_shrink_margin  = [expr {$::cfg_split_shrink_margin  ? "yes" : "no"}]"
     puts $fh "console_center_alert = [expr {$::cfg_console_center_alert ? "yes" : "no"}]"
+    puts $fh "% tui_mouse: click to place the cursor, click-drag to select, wheel to scroll"
+    puts $fh "% (TUI only; usually disables the terminal's own click-drag selection - most"
+    puts $fh "% terminals let Shift+drag bypass this and select natively regardless)"
+    puts $fh "tui_mouse            = [expr {$::cfg_tui_mouse            ? "yes" : "no"}]"
     puts $fh "% bar: show the editor status bar (no = hide it; the browser bar is unaffected; search field and ESC menu still appear, sized by bar_height)"
     puts $fh "bar                  = [expr {$::cfg_bar_show            ? "yes" : "no"}]"
     puts $fh "line_numbers         = [expr {$::cfg_line_numbers         ? "yes" : "no"}]"
@@ -659,6 +693,8 @@ proc ini-save {} {
     puts $fh "limit_width_enabled  = [expr {$::cfg_limit_width_enabled  ? "yes" : "no"}]"
     puts $fh "limit_width          = $::cfg_limit_width"
     puts $fh "cursor_restore       = [expr {$::cfg_cursor_restore       ? "yes" : "no"}]"
+    puts $fh "% cursor_key_mode: \"path\" (per exact file location, default) or \"name\" (by filename only, ignoring its folder)"
+    puts $fh "cursor_key_mode      = $::cfg_cursor_key_mode"
     puts $fh "toc_pinned           = [expr {$::cfg_toc_pinned           ? "yes" : "no"}]"
     puts $fh "block_cursor_gui     = [expr {$::cfg_block_cursor_gui     ? "yes" : "no"}]"
     puts $fh "block_cursor_console = [expr {$::cfg_block_cursor_console ? "yes" : "no"}]"
@@ -685,6 +721,9 @@ proc ini-save {} {
     puts $fh "\[misc\]"
     puts $fh "autosave_enabled  = [expr {$::cfg_autosave_enabled  ? "yes" : "no"}]"
     puts $fh "autosave_interval = $::cfg_autosave_interval"
+    puts $fh "% cursor_stats_interval: seconds between two updates of the cursor_percent/cursor_chars/"
+    puts $fh "% cursor_words status tokens (0 = every refresh; raise it on slow machines)"
+    puts $fh "cursor_stats_interval = $::cfg_cursor_stats_interval"
     puts $fh ""
     puts $fh "= tui_colors ="
     puts $fh "\[tui_colors\]"

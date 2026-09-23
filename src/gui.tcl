@@ -468,12 +468,13 @@ proc file-stats-dialog {fpath} {
     if {[llength $e]} {
         lassign $e _ dir name
         set path [file join $dir $name]
+        set key [state-key $path]
         if {!$::state_cache_valid} { state-load }
-        if {![dict exists $::daily_data $path] || [dict size [dict get $::daily_data $path]] == 0} {
+        if {![dict exists $::daily_data $key] || [dict size [dict get $::daily_data $key]] == 0} {
             info-dialog "No statistics available for this file"
             return
         }
-        set fdata [dict get $::daily_data $path]
+        set fdata [dict get $::daily_data $key]
         set msg "Daily writing stats for: [string map [list $::HOME_DIR ~] $path]\n\n"
         append msg "Date          Words\n"
         append msg "----          -----\n"
@@ -634,11 +635,12 @@ proc br-stats {{path ""}} {
         set path [file join [lindex $e 1] [lindex $e 2]]
     }
     if {!$::state_cache_valid} { state-load }
-    if {![dict exists $::daily_data $path] || [dict size [dict get $::daily_data $path]] == 0} {
+    set key [state-key $path]
+    if {![dict exists $::daily_data $key] || [dict size [dict get $::daily_data $key]] == 0} {
         info-dialog [t br_stats_no_data]
         return
     }
-    set fdata [dict get $::daily_data $path]
+    set fdata [dict get $::daily_data $key]
     set nrows [dict size $fdata]
 
     set total_words 0
@@ -1027,6 +1029,23 @@ proc gui-status-state {} {
     } else {
         set timer_display [expr {$::cfg_timer_type eq "stopwatch" ? 0 : $::cfg_timer_duration * 60}]
     }
+    if {[status-zone-of cursor_percent] ne "" || [status-zone-of cursor_chars] ne "" \
+            || [status-zone-of cursor_words] ne ""} {
+        set _ckey "$t $::ws_n $::filename"
+        if {[cstat-due $_ckey]} {
+            set _t0 [cstat-now]
+            set _text_before [$t get 1.0 insert]
+            set cursor_cc [string length $_text_before]
+            set cursor_wc [regexp -all {\S+} $_text_before]
+            cstat-store $_ckey $_t0 $cursor_cc $cursor_wc
+        } else {
+            lassign $::cstat_val cursor_cc cursor_wc
+            cstat-schedule
+        }
+        set cursor_pct [expr {$::gui_wc > 0 ? round($cursor_wc * 100.0 / $::gui_wc) : 0}]
+    } else {
+        set cursor_cc 0; set cursor_wc 0; set cursor_pct 0
+    }
     if {$::split_ws2_mode && $t eq ".ed.pw.r.t"} {
         if {$::ws_n == 1} {
             set fn [expr {$::ws2_scratchpad ? "** scratchpad **" : \
@@ -1042,6 +1061,7 @@ proc gui-status-state {} {
         set _r_ws [expr {$::ws_n == 1 ? 2 : 1}]
         return [dict create fn $fn dirty $_r_dirty sel 0 ln $ln total $total \
                     col [expr {$col+1}] words $::gui_wc chars $::gui_cc \
+                    cursor_pct $cursor_pct cursor_cc $cursor_cc cursor_wc $cursor_wc \
                     clock $clk timer $timer_display ws $_r_ws]
     }
     set fn [expr {$::scratchpad ? "** scratchpad **" : \
@@ -1050,6 +1070,7 @@ proc gui-status-state {} {
     set total [expr {[lindex [split [$t index end] .] 0] - 1}]
     return [dict create fn $fn dirty $::dirty sel 0 ln $ln total $total \
                 col [expr {$col+1}] words $::gui_wc chars $::gui_cc \
+                cursor_pct $cursor_pct cursor_cc $cursor_cc cursor_wc $cursor_wc \
                 clock $clk timer $timer_display ws $::ws_n readonly $::file_readonly]
 }
 
@@ -1124,7 +1145,8 @@ proc wc-flush {} {
 }
 
 proc ed-status {} {
-    if {[status-zone-of words] ne "" || [status-zone-of chars] ne "" || [status-zone-of goal] ne ""} {
+    if {[status-zone-of words] ne "" || [status-zone-of chars] ne "" || [status-zone-of goal] ne "" \
+            || [status-zone-of cursor_percent] ne ""} {
         if {$::wc_after_id ne ""} { after cancel $::wc_after_id }
         set ::wc_after_id [after 400 wc-flush]
     }
@@ -1484,7 +1506,8 @@ proc load-file {path} {
     .ed.t see insert
     catch { .ed.pw.l.t mark set insert ${cy}.${cx}; .ed.pw.l.t see insert }
     ed-status
-    if {[status-zone-of words] ne "" || [status-zone-of chars] ne "" || [status-zone-of goal] ne ""} { wc-flush }
+    if {[status-zone-of words] ne "" || [status-zone-of chars] ne "" || [status-zone-of goal] ne "" \
+            || [status-zone-of cursor_percent] ne ""} { wc-flush }
     ln-update
 }
 
@@ -2542,24 +2565,29 @@ proc bind-cmd-mode {w} {
     bind $w <$::cfg_key_cmd_mode>  { gui-handle-esc; break }
     bind $w <$::cfg_key_copy>      { tk_textCopy %W; break }
     bind $w <$::cfg_key_cut>       { tk_textCut  %W; break }
-    bind $w <p>     { if {![gui-handle-keypress p]} { %W insert insert p; ed-status }; break }
-    bind $w <P>     { if {![gui-handle-keypress P]} { %W insert insert P; ed-status }; break }
-    bind $w <t>     { if {![gui-handle-keypress t]} { %W insert insert t; ed-status }; break }
-    bind $w <T>     { if {![gui-handle-keypress T]} { %W insert insert T; ed-status }; break }
-    bind $w <c>     { if {![gui-handle-keypress c]} { %W insert insert c; ed-status }; break }
-    bind $w <C>     { if {![gui-handle-keypress C]} { %W insert insert C; ed-status }; break }
-    bind $w <b>     { if {![gui-handle-keypress b]} { %W insert insert b; ed-status }; break }
-    bind $w <B>     { if {![gui-handle-keypress B]} { %W insert insert B; ed-status }; break }
-    bind $w <q>     { if {![gui-handle-keypress q]} { %W insert insert q; ed-status }; break }
-    bind $w <Q>     { if {![gui-handle-keypress Q]} { %W insert insert Q; ed-status }; break }
-    bind $w <s>     { if {![gui-handle-keypress s]} { %W insert insert s; ed-status }; break }
-    bind $w <S>     { if {![gui-handle-keypress S]} { %W insert insert S; ed-status }; break }
-    bind $w <w>     { if {![gui-handle-keypress w]} { %W insert insert w; ed-status }; break }
-    bind $w <W>     { if {![gui-handle-keypress W]} { %W insert insert W; ed-status }; break }
-    bind $w <a>     { if {![gui-handle-keypress a]} { %W insert insert a; ed-status }; break }
-    bind $w <A>     { if {![gui-handle-keypress A]} { %W insert insert A; ed-status }; break }
-    bind $w <y>     { if {![gui-handle-keypress y]} { %W insert insert y; ed-status }; break }
-    bind $w <Y>     { if {![gui-handle-keypress Y]} { %W insert insert Y; ed-status }; break }
+    # ::tk::TextInsert (not a raw "insert insert") so a selection under the
+    # cursor is deleted first, exactly like Tk's own default <KeyPress>
+    # binding - these per-letter bindings pre-empt that default binding
+    # (see bind specificity note above <Any-KeyPress>), so outside cmd-mode
+    # they must replicate its selection-replace behavior themselves.
+    bind $w <p>     { if {![gui-handle-keypress p]} { ::tk::TextInsert %W p; ed-status }; break }
+    bind $w <P>     { if {![gui-handle-keypress P]} { ::tk::TextInsert %W P; ed-status }; break }
+    bind $w <t>     { if {![gui-handle-keypress t]} { ::tk::TextInsert %W t; ed-status }; break }
+    bind $w <T>     { if {![gui-handle-keypress T]} { ::tk::TextInsert %W T; ed-status }; break }
+    bind $w <c>     { if {![gui-handle-keypress c]} { ::tk::TextInsert %W c; ed-status }; break }
+    bind $w <C>     { if {![gui-handle-keypress C]} { ::tk::TextInsert %W C; ed-status }; break }
+    bind $w <b>     { if {![gui-handle-keypress b]} { ::tk::TextInsert %W b; ed-status }; break }
+    bind $w <B>     { if {![gui-handle-keypress B]} { ::tk::TextInsert %W B; ed-status }; break }
+    bind $w <q>     { if {![gui-handle-keypress q]} { ::tk::TextInsert %W q; ed-status }; break }
+    bind $w <Q>     { if {![gui-handle-keypress Q]} { ::tk::TextInsert %W Q; ed-status }; break }
+    bind $w <s>     { if {![gui-handle-keypress s]} { ::tk::TextInsert %W s; ed-status }; break }
+    bind $w <S>     { if {![gui-handle-keypress S]} { ::tk::TextInsert %W S; ed-status }; break }
+    bind $w <w>     { if {![gui-handle-keypress w]} { ::tk::TextInsert %W w; ed-status }; break }
+    bind $w <W>     { if {![gui-handle-keypress W]} { ::tk::TextInsert %W W; ed-status }; break }
+    bind $w <a>     { if {![gui-handle-keypress a]} { ::tk::TextInsert %W a; ed-status }; break }
+    bind $w <A>     { if {![gui-handle-keypress A]} { ::tk::TextInsert %W A; ed-status }; break }
+    bind $w <y>     { if {![gui-handle-keypress y]} { ::tk::TextInsert %W y; ed-status }; break }
+    bind $w <Y>     { if {![gui-handle-keypress Y]} { ::tk::TextInsert %W Y; ed-status }; break }
     bind $w <Alt-t> { if {!$::gui_cmd_mode} { if {$::timer_active} { timer-pause } else { timer-start }; ed-status }; break }
     bind $w <Any-KeyPress> { if {$::gui_cmd_mode} { set k %K; if {$k ne "Escape"} break } }
 }
@@ -2763,14 +2791,18 @@ proc help-dialog {} {
         set chars [string length $txt]
         set wc_nc [words-no-comments $txt]
         set today_wc [daily-today $wc]
-        set file_entries [list "Words" $wc "Words (no comments)" $wc_nc "Chars" $chars]
+        set text_before_cursor [.ed.t get 1.0 insert]
+        set wc_before [llength [regexp -all -inline {\S+} $text_before_cursor]]
+        set cc_before [string length $text_before_cursor]
+        set cursor_pct [format "%.2f" [expr {$wc > 0 ? $wc_before * 100.0 / $wc : 0}]]
+        set file_entries [list "Words" $wc "Words (no comments)" $wc_nc "Chars" $chars "Cursor position" "$cc_before (${cursor_pct}%)"]
         if {$::cfg_word_goal > 0} {
             lappend file_entries "Today" "+$today_wc / $::cfg_word_goal"
         } else {
             lappend file_entries "Today" "+$today_wc"
         }
         lappend sections [t help_file_info] $file_entries
-        incr height 6
+        incr height 7
     }
     lappend sections \
         [t help_editor_sect] [list \

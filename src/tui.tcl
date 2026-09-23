@@ -3,6 +3,15 @@
 
 set ::tui_stty ""
 
+# Mouse event detail (set by tui-getch, consumed by callers) - press/drag/
+# release/wheelup/wheeldown, 0-based row/col. Mirrors the ::tui_rep_jump /
+# ::tui_open_pick pattern used elsewhere for out-of-band data on a token
+# return: tui-getch returns the literal string MOUSE, callers read these.
+set ::tui_mouse_type ""
+set ::tui_mouse_btn  0
+set ::tui_mouse_row  0
+set ::tui_mouse_col  0
+
 proc tui-reverse-video {on} {
     puts -nonewline [expr {$on ? "\033\[?5h" : "\033\[?5l"}]
     flush stdout
@@ -20,12 +29,18 @@ proc tui-init {} {
     puts -nonewline "\033\[${_cq} q"
     unset _cq
     tui-reverse-video [expr {!$::cfg_dark_mode}]
+    # Mode 1002 (button-event tracking): press/release plus motion only while
+    # a button is held - enough for click-drag selection without flooding
+    # events on plain mouse movement (mode 1003 would). SGR (1006) encoding
+    # for coordinates beyond the 223-column/row limit of the legacy encoding.
+    if {$::cfg_tui_mouse} { puts -nonewline "\033\[?1002h\033\[?1006h" }
 }
 
 proc tui-cleanup {} {
     # plain \033[0m (not tui-base-attr) so the final clear erases using the
     # terminal's OWN default colors, not a custom tui_color_fg/bg left active -
     # otherwise a forced background would still tint the shell after quitting.
+    if {$::cfg_tui_mouse} { puts -nonewline "\033\[?1006l\033\[?1002l" }
     puts -nonewline "\033\[0m\033\[0 q\033\[?5l\033\[?2004l\033\[?25h\033\[2J\033\[H"
     flush stdout
     if {$::tui_stty ne ""} { catch {exec stty $::tui_stty <@stdin}
@@ -282,7 +297,7 @@ proc tui-help {row text cols {zone left}} {
     tui-attr off
 }
 
-proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1} {wc_nc -1}} {
+proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1} {wc_nc -1} {cursor_pct -1} {cc_before -1}} {
     set lbl_save   $::cfg_lbl_save;   set lbl_close  $::cfg_lbl_close
     set lbl_undo   $::cfg_lbl_undo;   set lbl_selall $::cfg_lbl_sel_all
     set lbl_sticky $::cfg_lbl_sticky; set lbl_copy   $::cfg_lbl_copy
@@ -322,6 +337,9 @@ proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1} {wc_nc -1}} {
             [list [format "  [t help_words_chars]" $wc $cc] 0]
         if {$wc_nc >= 0} {
             lappend lines [list [format "  [t help_words_no_comments]" $wc_nc] 0]
+        }
+        if {$cursor_pct >= 0} {
+            lappend lines [list [format "  [t help_cursor_pct]" $cc_before $cursor_pct] 0]
         }
         lappend lines \
             [list "  [t br_stats_today]: +${_today_wc}${_goal_str}" 0] \
@@ -454,6 +472,23 @@ proc tui-getch {{timeout -1}} {
             }
             return "PASTE:$pasted"
         }
+        # SGR mouse report: ESC [ < Cb ; Cx ; Cy (M|m) - Cb bit 32 (0x20) set
+        # marks a drag (motion while a button is held, mode 1002); bits 64/65
+        # in the low 2 bits together with the 64 flag mark the wheel; M/m
+        # marks press/release. Coordinates are 1-based - convert to 0-based.
+        if {[regexp {^\[<(\d+);(\d+);(\d+)([Mm])$} $seq -> cb cx_ cy_ pr]} {
+            set ::tui_mouse_col [expr {$cx_ - 1}]
+            set ::tui_mouse_row [expr {$cy_ - 1}]
+            set ::tui_mouse_btn [expr {$cb & 3}]
+            if {$cb & 64} {
+                set ::tui_mouse_type [expr {($cb & 1) ? "wheeldown" : "wheelup"}]
+            } elseif {$cb & 32} {
+                set ::tui_mouse_type "drag"
+            } else {
+                set ::tui_mouse_type [expr {$pr eq "M" ? "press" : "release"}]
+            }
+            return MOUSE
+        }
         switch -exact -- "\x1b$seq" {
             "\x1b\[A"     { return UP    }  "\x1b\[B"     { return DOWN  }
             "\x1b\[C"     { return RIGHT }  "\x1b\[D"     { return LEFT  }
@@ -479,6 +514,10 @@ proc tui-getch {{timeout -1}} {
             "\x1b\[1;2B"  { return SHIFT-DOWN  }
             "\x1b\[1;2C"  { return SHIFT-RIGHT }
             "\x1b\[1;2D"  { return SHIFT-LEFT  }
+            "\x1b\[1;2H"  { return SHIFT-HOME  }
+            "\x1b\[1;2F"  { return SHIFT-END   }
+            "\x1b\[7;2~"  { return SHIFT-HOME  }
+            "\x1b\[8;2~"  { return SHIFT-END   }
             "\x1b\[a"     { return SHIFT-UP    }
             "\x1b\[b"     { return SHIFT-DOWN  }
             "\x1b\[c"     { return SHIFT-RIGHT }
@@ -626,6 +665,19 @@ proc tui-patch-vrows {dl} {
     return 1
 }
 
+# Raw column (within $rl) of a click at expanded display column $dcol inside
+# visual segment [$scol,$ecol) - the reverse of the raw->expanded mapping the
+# draw loop uses for selection highlighting (tabs expand to 4 display cells).
+proc tui-mouse-hit-col {rl scol ecol dcol} {
+    set vcol 0
+    for {set i $scol} {$i < $ecol} {incr i} {
+        set w [expr {[string index $rl $i] eq "\t" ? 4 : 1}]
+        if {$vcol + $w > $dcol} { return $i }
+        incr vcol $w
+    }
+    return $ecol
+}
+
 proc tui-l2v {vrows cy cx} {
     set n [llength $vrows]
     if {$n == 0} { return {0 0} }
@@ -685,6 +737,7 @@ proc tui-prompt {label rows cols} {
             ESC       { set ::tui_escaped 1; return "" }
             ENTER     { return $buf }
             BACKSPACE { set buf [string range $buf 0 end-1] }
+            MOUSE     { }
             default   { if {[string length $k] == 1 || [string length $k] > 1} { append buf $k } }
         }
     }
@@ -802,6 +855,17 @@ proc tui-sel-text {lines anchor cy cx} {
     return [join $out "\n"]
 }
 
+# The selected text if it is exactly one word (no whitespace, single line),
+# else "" - used to pre-fill the synonym search when a single word is
+# selected; a multi-word selection deliberately falls back to prompting
+# (see the synonyms 'y' case in tui-analyse-dialog).
+proc tui-sel-single-word {lines sel_anchor cy cx} {
+    if {$sel_anchor eq ""} { return "" }
+    set txt [tui-sel-text $lines $sel_anchor $cy $cx]
+    if {$txt eq "" || [regexp {\s} $txt]} { return "" }
+    return $txt
+}
+
 proc tui-sel-delete {lines anchor cy cx} {
     set r [tui-sel-range $anchor $cy $cx]
     if {$r eq {}} { return [list $lines $cy $cx] }
@@ -852,6 +916,45 @@ proc tui-compute-wc {} {
         incr cc_cached [string length $l]
     }
     set wc_dirty 0
+}
+
+# Raw text from the start of the document up to (cy,cx), shared by
+# tui-words-before-cursor and the help dialog's chars-before-cursor stat.
+proc tui-text-before-cursor {lines cy cx} {
+    set text ""
+    if {$cy > 1} { append text [join [lrange $lines 0 [expr {$cy-2}]] "\n"] "\n" }
+    append text [string range [lindex $lines [expr {$cy-1}]] 0 [expr {$cx-1}]]
+    return $text
+}
+
+# Word count from the start of the document up to (cy,cx), counted the same
+# way as tui-compute-wc (raw \S+ split, no comment-stripping) so a
+# words-before/total-words percentage is meaningful.
+proc tui-words-before-cursor {lines cy cx} {
+    return [llength [regexp -all -inline {\S+} [tui-text-before-cursor $lines $cy $cx]]]
+}
+
+# {pct cc wc} for the cursor_percent/cursor_chars/cursor_words status bar
+# tokens - pct is words-before/total-words (0 for an empty document), same
+# basis as the ctrl+h help dialog's cursor position stat.
+#
+# Throttled (see cstat-due in common.tcl): the scan of everything above the cursor
+# runs at most every ::cfg_cursor_stats_interval seconds, `key` (document) tells the
+# cache when to start over, and ::cstat_stale asks the input loop to wake up so the
+# value is refreshed once the interval has elapsed even if no key is pressed.
+proc tui-cursor-stats {lines cy cx wc_total {key ""}} {
+    if {[cstat-due $key]} {
+        set t0 [cstat-now]
+        set text [tui-text-before-cursor $lines $cy $cx]
+        set cc [string length $text]
+        set wc [regexp -all {\S+} $text]
+        cstat-store $key $t0 $cc $wc
+    } else {
+        lassign $::cstat_val cc wc
+        set ::cstat_stale 1
+    }
+    set pct [expr {$wc_total > 0 ? round($wc * 100.0 / $wc_total) : 0}]
+    return [list $pct $cc $wc]
 }
 
 proc tui-browser {} {
@@ -1432,6 +1535,7 @@ proc tui-editor {filepath {init_state {}}} {
         ? [file mtime $filepath] : 0}]
     set sel_anchor ""
     set sel_sticky  0
+    set mouse_press_pos ""
     if {![info exists ::tui_search]}  { set ::tui_search  "" }
     if {![info exists ::tui_replace]} { set ::tui_replace "" }
 
@@ -1716,7 +1820,8 @@ proc tui-editor {filepath {init_state {}}} {
             set sel_hint [expr {$sel_anchor ne "" ? "$::cfg_lbl_sticky cancel-sel" : "$::cfg_lbl_sticky sel"}]
             set _hzone [status-zone-of help_bar]
             if {$::cfg_help_bar ne "" && $_hzone ne ""} { tui-help [expr {$rows-2}] $::cfg_help_bar $cols $_hzone }
-            if {$wc_dirty && ([status-zone-of words] ne "" || [status-zone-of chars] ne "" || [status-zone-of goal] ne "")} {
+            if {$wc_dirty && ([status-zone-of words] ne "" || [status-zone-of chars] ne "" \
+                    || [status-zone-of goal] ne "" || [status-zone-of cursor_percent] ne "")} {
                 tui-compute-wc
             }
             timer-tick
@@ -1724,6 +1829,13 @@ proc tui-editor {filepath {init_state {}}} {
                 set timer_display $::timer_remaining
             } else {
                 set timer_display [expr {$::cfg_timer_type eq "stopwatch" ? 0 : $::cfg_timer_duration * 60}]
+            }
+            set ::cstat_stale 0
+            if {[status-zone-of cursor_percent] ne "" || [status-zone-of cursor_chars] ne "" \
+                    || [status-zone-of cursor_words] ne ""} {
+                lassign [tui-cursor-stats $lines $cy $cx $wc_cached "$filepath $::ws_n"] _cur_pct _cur_cc _cur_wc
+            } else {
+                set _cur_pct 0; set _cur_cc 0; set _cur_wc 0
             }
             set tui_state [dict create \
                 fn    [expr {$filepath eq "" ? "** scratchpad **" : [file tail $filepath]}] \
@@ -1733,6 +1845,7 @@ proc tui-editor {filepath {init_state {}}} {
                 col   [expr {$cx+1}] \
                 words $wc_cached \
                 chars $cc_cached \
+                cursor_pct $_cur_pct cursor_cc $_cur_cc cursor_wc $_cur_wc \
                 clock [clock format [clock seconds] -format "%H:%M"] \
                 timer $timer_display \
                 ws    $::ws_n \
@@ -1761,6 +1874,9 @@ proc tui-editor {filepath {init_state {}}} {
         } ;# _do_draw
 
         set _gt [expr {($::timer_active && $::cfg_chrono_show) || $::cfg_autosave_enabled ? 50 : -1}]
+        # A cursor_* status value served from the throttle cache is stale: wake up
+        # periodically (cheap, no scan until the interval has elapsed) to refresh it.
+        if {$::cstat_stale && $_gt < 0} { set _gt 250 }
         set key [tui-getch $_gt]
         set rst       1
         set clear_sel 1
@@ -1770,11 +1886,18 @@ proc tui-editor {filepath {init_state {}}} {
             if {!$_hm_bar} {
                 timer-tick
                 set _td [expr {($::timer_active || $::timer_last_tick != 0) ? $::timer_remaining : ($::cfg_timer_type eq "stopwatch" ? 0 : $::cfg_timer_duration * 60)}]
+                if {[status-zone-of cursor_percent] ne "" || [status-zone-of cursor_chars] ne "" \
+                        || [status-zone-of cursor_words] ne ""} {
+                    lassign [tui-cursor-stats $lines $cy $cx $wc_cached "$filepath $::ws_n"] _cur_pct _cur_cc _cur_wc
+                } else {
+                    set _cur_pct 0; set _cur_cc 0; set _cur_wc 0
+                }
                 set _ts [dict create \
                     fn    [expr {$filepath eq "" ? "** scratchpad **" : [file tail $filepath]}] \
                     dirty $dirty sel [expr {$sel_anchor ne ""}] \
                     ln $cy total [llength $lines] col [expr {$cx+1}] \
                     words $wc_cached chars $cc_cached \
+                    cursor_pct $_cur_pct cursor_cc $_cur_cc cursor_wc $_cur_wc \
                     clock [clock format [clock seconds] -format "%H:%M"] \
                     timer $_td ws $::ws_n readonly $readonly]
                 if {$::tui_cmd_mode} {
@@ -1853,12 +1976,57 @@ proc tui-editor {filepath {init_state {}}} {
                 ENTER {
                     set key [lindex [lindex [tui-cmd-menu] $::tui_cmd_idx] 0]
                 }
-                UP - DOWN - SHIFT-UP - SHIFT-DOWN - SHIFT-LEFT - SHIFT-RIGHT - CTRL-UP - CTRL-DOWN - CTRL-LEFT - CTRL-RIGHT - HOME - END - PPAGE - NPAGE - BACKSPACE - DC - TAB {
+                UP - DOWN - SHIFT-UP - SHIFT-DOWN - SHIFT-LEFT - SHIFT-RIGHT - SHIFT-HOME - SHIFT-END - CTRL-UP - CTRL-DOWN - CTRL-LEFT - CTRL-RIGHT - HOME - END - PPAGE - NPAGE - BACKSPACE - DC - TAB - MOUSE {
                     set key ""; set rst 0; set clear_sel 0
                 }
             }
         }
         switch -- $key {
+            MOUSE {
+                set clear_sel 0
+                if {$::tui_mouse_type in {wheelup wheeldown}} {
+                    # Scroll here is purely cursor-driven (same as PPAGE/NPAGE
+                    # below, no independent view offset exists) - moving the
+                    # cursor is what keeps scroll_y from snapping back to it
+                    # on the next iteration.
+                    if {$sticky<0} {set sticky $scx}
+                    set _dv [expr {$::tui_mouse_type eq "wheelup" ? -3 : 3}]
+                    lassign [tui-v2l $vrows [expr {max(0,min([llength $vrows]-1,$vi+$_dv))}] $sticky] cy cx
+                    set rst 0
+                } elseif {!$split && $::tui_mouse_btn == 0} {
+                    set _mi [expr {$::tui_mouse_row - $roff}]
+                    if {$_mi >= 0 && $_mi < $th} {
+                        set _mvi [expr {$scroll_y + $_mi}]
+                        if {$_mvi >= 0 && $_mvi < [llength $vrows]} {
+                            lassign [lindex $vrows $_mvi] _mli _mscol _mecol
+                            set _mdcol [expr {max(0, $::tui_mouse_col - $coff)}]
+                            set _mcx [tui-mouse-hit-col [lindex $lines [expr {$_mli-1}]] $_mscol $_mecol $_mdcol]
+                            switch -- $::tui_mouse_type {
+                                press {
+                                    set cy $_mli; set cx $_mcx
+                                    set mouse_press_pos [list $_mli $_mcx]
+                                    set sel_anchor ""; set sel_sticky 0
+                                }
+                                drag {
+                                    if {$mouse_press_pos ne ""} {
+                                        set cy $_mli; set cx $_mcx
+                                        if {$sel_anchor eq ""} { set sel_anchor $mouse_press_pos }
+                                    }
+                                }
+                                release {
+                                    if {$mouse_press_pos ne ""} {
+                                        set cy $_mli; set cx $_mcx
+                                        if {$sel_anchor ne "" && $sel_anchor eq [list $cy $cx]} {
+                                            set sel_anchor ""
+                                        }
+                                    }
+                                    set mouse_press_pos ""
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             UP {
                 if {$::typewriter_mode && $::cfg_hemingway_mode} {}  \
                 elseif {$vi > 0} { if {$sticky<0} {set sticky $scx}; lassign [tui-v2l $vrows [expr {$vi-1}] $sticky] cy cx }
@@ -1901,6 +2069,22 @@ proc tui-editor {filepath {init_state {}}} {
                     if {$sel_anchor eq ""} { set sel_anchor [list $cy $cx] }
                     if {$cx < [string length [lindex $lines [expr {$cy-1}]]]} { incr cx
                     } elseif {$cy < [llength $lines]} { incr cy; set cx 0 }
+                    set clear_sel 0
+                }
+            }
+            SHIFT-HOME {
+                if {!($::typewriter_mode && $::cfg_hemingway_mode)} {
+                    set sel_sticky 0
+                    if {$sel_anchor eq ""} { set sel_anchor [list $cy $cx] }
+                    set cx [lindex [lindex $vrows $vi] 1]
+                    set clear_sel 0
+                }
+            }
+            SHIFT-END {
+                if {!($::typewriter_mode && $::cfg_hemingway_mode)} {
+                    set sel_sticky 0
+                    if {$sel_anchor eq ""} { set sel_anchor [list $cy $cx] }
+                    set cx [lindex [lindex $vrows $vi] 2]
                     set clear_sel 0
                 }
             }
@@ -2139,6 +2323,7 @@ proc tui-editor {filepath {init_state {}}} {
                             if {$filepath eq ""} { catch {file delete $_ap} }
                         }
                         set ::tui_cmd_mode 0
+                        set message ""
                         puts -nonewline "\033\[2J\033\[H"; flush stdout
                         set wrap_dirty 1
                         set clear_sel 0
@@ -2147,13 +2332,14 @@ proc tui-editor {filepath {init_state {}}} {
                         if {[info procs tui-analyse-dialog] ne ""} {
                             set _ap $filepath
                             if {$_ap eq ""} { set _ap [scratch-tmpfile [join $lines "\n"]] }
-                            tui-analyse-dialog $_ap $rows $cols $cy
+                            tui-analyse-dialog $_ap $rows $cols $cy [tui-sel-single-word $lines $sel_anchor $cy $cx]
                             if {$filepath eq ""} { catch {file delete $_ap} }
                             if {$::tui_rep_jump ne ""} {
                                 set cy [expr {min($::tui_rep_jump, [llength $lines])}]; set cx 0
                             }
                         }
                         set ::tui_cmd_mode 0
+                        set message ""
                         puts -nonewline "\033\[2J\033\[H"; flush stdout
                         set wrap_dirty 1
                         set clear_sel 0
@@ -2164,6 +2350,7 @@ proc tui-editor {filepath {init_state {}}} {
                             if {$_word ne ""} { tui-synonyms-dialog $_word $rows $cols }
                         }
                         set ::tui_cmd_mode 0
+                        set message ""
                         puts -nonewline "\033\[2J\033\[H"; flush stdout
                         set wrap_dirty 1
                         set clear_sel 0
@@ -2419,7 +2606,13 @@ proc tui-editor {filepath {init_state {}}} {
                         set _sel_wc [llength [regexp -all -inline {\S+} $_stxt]]
                         set _sel_cc [string length $_stxt]
                     }
-                    tui-help-dialog $rows $cols $wc_cached $cc_cached $_sel_wc $_sel_cc [words-no-comments [join $lines "\n"]]
+                    set _text_before_cursor [tui-text-before-cursor $lines $cy $cx]
+                    set _cc_before [string length $_text_before_cursor]
+                    set _cursor_pct [format "%.2f" [expr {$wc_cached > 0 \
+                        ? [llength [regexp -all -inline {\S+} $_text_before_cursor]] \
+                            * 100.0 / $wc_cached : 0}]]
+                    tui-help-dialog $rows $cols $wc_cached $cc_cached $_sel_wc $_sel_cc \
+                        [words-no-comments [join $lines "\n"]] $_cursor_pct $_cc_before
                     puts -nonewline "\033\[2J\033\[H"; flush stdout
                     set wrap_dirty 1
                     set clear_sel 0
@@ -2555,10 +2748,11 @@ proc tui-info-dialog {text rows cols} {
 proc tui-stats-dialog {filepath rows cols} {
     if {!$::state_cache_valid} { state-load }
     set name [expr {$filepath eq [scratchpad-stats-path] ? "scratchpad" : [file tail $filepath]}]
-    if {![dict exists $::daily_data $filepath] || [dict size [dict get $::daily_data $filepath]] == 0} {
+    set _key [state-key $filepath]
+    if {![dict exists $::daily_data $_key] || [dict size [dict get $::daily_data $_key]] == 0} {
         return [t br_stats_no_data]
     }
-    set _fdata [dict get $::daily_data $filepath]
+    set _fdata [dict get $::daily_data $_key]
     set _today [clock format [clock seconds] -format "%Y-%m-%d"]
     set _lines [list [list "  [t br_stats_title] - $name" 1] [list "" 0] \
         [list [format "  %-14s %s" "Date" "Words"] 1]]
@@ -2632,10 +2826,11 @@ proc tui-config-dialog {rows cols} {
         set timer_typ  $::cfg_timer_type
         set autosave_en  $::cfg_autosave_enabled
         set autosave_int $::cfg_autosave_interval
+        set mouse_en     $::cfg_tui_mouse
         set tab 0
         set sel 0
         set max_timer 4
-        set max_misc  2
+        set max_misc  3
 
         # Theme tab (src/tui-theme-editor.tcl) is an optional module - every
         # reference to it below is guarded by $_has_theme so this dialog
@@ -2687,6 +2882,9 @@ proc tui-config-dialog {rows cols} {
                 lappend _lines "  $_aen_mark [t autosave_enabled] \[$_aen_txt\]"
                 set _aint_mark [expr {$sel == 1 ? ">" : " "}]
                 lappend _lines "  $_aint_mark [t autosave_interval] $autosave_int"
+                set _mouse_mark [expr {$sel == 2 ? ">" : " "}]
+                set _mouse_txt  [expr {$mouse_en ? "on" : "off"}]
+                lappend _lines "  $_mouse_mark [t tui_mouse_enabled] \[$_mouse_txt\]"
             } else {
                 foreach _l [tui-theme-editor-lines $theme_state $sel] { lappend _lines $_l }
             }
@@ -2723,6 +2921,7 @@ proc tui-config-dialog {rows cols} {
                     } elseif {$tab == 1} {
                         if {$sel == 0} { set autosave_en [expr {!$autosave_en}] }
                         if {$sel == 1 && $autosave_int > 1} { incr autosave_int -1 }
+                        if {$sel == 2} { set mouse_en [expr {!$mouse_en}] }
                     } else {
                         set theme_state [tui-theme-editor-key $theme_state $sel LEFT $rows $cols]
                     }
@@ -2736,6 +2935,7 @@ proc tui-config-dialog {rows cols} {
                     } elseif {$tab == 1} {
                         if {$sel == 0} { set autosave_en [expr {!$autosave_en}] }
                         if {$sel == 1 && $autosave_int < 60} { incr autosave_int }
+                        if {$sel == 2} { set mouse_en [expr {!$mouse_en}] }
                     } else {
                         set theme_state [tui-theme-editor-key $theme_state $sel RIGHT $rows $cols]
                     }
@@ -2747,6 +2947,7 @@ proc tui-config-dialog {rows cols} {
                         if {$sel == 3} { set timer_alrt [expr {!$timer_alrt}] }
                     } elseif {$tab == 1} {
                         if {$sel == 0} { set autosave_en [expr {!$autosave_en}] }
+                        if {$sel == 2} { set mouse_en [expr {!$mouse_en}] }
                     } else {
                         set theme_state [tui-theme-editor-key $theme_state $sel " " $rows $cols]
                     }
@@ -2768,6 +2969,12 @@ proc tui-config-dialog {rows cols} {
                     set ::cfg_timer_alert     $timer_alrt
                     set ::cfg_autosave_enabled  $autosave_en
                     set ::cfg_autosave_interval $autosave_int
+                    set ::cfg_tui_mouse $mouse_en
+                    # Apply live (same escape sequences as tui-init/tui-cleanup) -
+                    # a running session shouldn't need a restart to see this take
+                    # effect, unlike a hand-edited INI.
+                    if {$mouse_en} { puts -nonewline "\033\[?1002h\033\[?1006h" } \
+                    else            { puts -nonewline "\033\[?1006l\033\[?1002l" }
                     if {$_has_theme} { tui-theme-editor-apply $theme_state }
                     ini-save
                     break

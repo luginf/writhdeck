@@ -29,7 +29,7 @@ _w=$(stty -g 2>/dev/null); trap '[ -n "$_w" ] && stty "$_w" 2>/dev/null' EXIT IN
 #
 # # # # # # # # # # # #
 
-set ::version          "v20260911"
+set ::version          "v20260923"
 
 # bail out immediately when invoked by bash tab-completion
 if {[info exists ::env(COMP_LINE)] || [info exists ::env(COMP_POINT)]} { exit 0 }
@@ -232,14 +232,23 @@ proc state-file-parse {path} {
         foreach p [state-parse-array $raw "recent"] {
             lappend recent [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
         }
+        # cursors/daily keys are re-canonicalized here for legacy/hand-edited data - but
+        # ONLY as a full path (file normalize): in "name" key mode (see state-key below)
+        # a stored key is already a bare filename, and running it through
+        # [file normalize] would wrongly resolve it against the current working
+        # directory instead of leaving it alone.
         set new_cursors {}
-        dict for {k v} $cursors { dict set new_cursors [file normalize $k] $v }
+        dict for {k v} $cursors {
+            set nk [expr {$::cfg_cursor_key_mode eq "name" ? $k : [file normalize $k]}]
+            dict set new_cursors $nk $v
+        }
         set cursors $new_cursors
         foreach item [state-parse-array $raw "daily"] {
             set item [string map [list {\\} "\\" {\"} "\"" {\t} "\t"] $item]
             set parts [split $item "\t"]
             if {[llength $parts] >= 3} {
-                set fp [file normalize [lindex $parts 0]]
+                set fp0 [lindex $parts 0]
+                set fp [expr {$::cfg_cursor_key_mode eq "name" ? $fp0 : [file normalize $fp0]}]
                 if {![dict exists $daily $fp]} { dict set daily $fp {} }
                 for {set i 1} {$i + 1 < [llength $parts]} {incr i 2} {
                     set date [lindex $parts $i]
@@ -314,12 +323,25 @@ proc state-save {} {
         daily     $::daily_data]
 }
 
+
+# cfg_cursor_key_mode ("path", default, or "name"): the key used to persist a cursor
+# position or daily word-count entry for a file. "path" is the note's normalized
+# absolute path, unchanged historical behaviour - a moved/renamed note loses its saved
+# position/stats. "name" is the bare filename only (file tail), ignoring its folder -
+# survives a move/rename into another folder, at the cost of two different notes
+# sharing a filename in different folders then sharing one saved position/history.
+proc state-key {filepath} {
+    set filepath [file normalize $filepath]
+    if {$::cfg_cursor_key_mode eq "name"} { return [file tail $filepath] }
+    return $filepath
+}
+
 proc cursor-get {filepath} {
     if {!$::cfg_cursor_restore} { return {1 0} }
-    set filepath [file normalize $filepath]
+    set key [state-key $filepath]
     if {!$::state_cache_valid} { state-load }
-    if {[dict exists $::cursor_cache $filepath]} {
-        lassign [dict get $::cursor_cache $filepath] cy cx
+    if {[dict exists $::cursor_cache $key]} {
+        lassign [dict get $::cursor_cache $key] cy cx
         return [list [expr {$cy + 1}] $cx]
     }
     return {1 0}
@@ -327,9 +349,9 @@ proc cursor-get {filepath} {
 
 proc cursor-put {filepath cy cx} {
     if {!$::cfg_cursor_restore} return
-    set filepath [file normalize $filepath]
+    set key [state-key $filepath]
     if {!$::state_cache_valid} { state-load }
-    dict set ::cursor_cache $filepath [list [expr {$cy - 1}] $cx]
+    dict set ::cursor_cache $key [list [expr {$cy - 1}] $cx]
     state-save
 }
 
@@ -366,15 +388,18 @@ proc recent-rename {old new} {
 }
 
 # --- daily writing stats ------------------------------------------------------
+# Keyed the same way as cursor positions (see state-key in state.tcl / cfg_cursor_key_mode)
+# - "path" (default): the note's normalized absolute path. "name": bare filename only.
 proc daily-open {filepath wc} {
     set filepath [file normalize $filepath]
     set ::session_file $filepath
+    set key [state-key $filepath]
     set today [clock format [clock seconds] -format "%Y-%m-%d"]
     if {!$::state_cache_valid} { state-load }
     set prior 0
-    if {[dict exists $::daily_data $filepath] &&
-        [dict exists [dict get $::daily_data $filepath] $today]} {
-        set prior [dict get [dict get $::daily_data $filepath] $today]
+    if {[dict exists $::daily_data $key] &&
+        [dict exists [dict get $::daily_data $key] $today]} {
+        set prior [dict get [dict get $::daily_data $key] $today]
     }
     set ::session_baseline  [expr {$wc - $prior}]
     set ::session_max_today $prior
@@ -389,18 +414,24 @@ proc daily-today {wc} {
 
 proc daily-update {wc} {
     if {$::session_file eq "" || $::session_baseline < 0} return
+    set key [state-key $::session_file]
     set today [clock format [clock seconds] -format "%Y-%m-%d"]
     set added [daily-today $wc]
-    if {![dict exists $::daily_data $::session_file]} { dict set ::daily_data $::session_file {} }
-    dict set ::daily_data $::session_file $today $added
+    if {![dict exists $::daily_data $key]} { dict set ::daily_data $key {} }
+    dict set ::daily_data $key $today $added
     state-save
 }
 
 proc daily-cleanup {} {
     set today [clock format [clock seconds] -format "%Y-%m-%d"]
+    # Compared via state-key (not the raw path) so a favorite is still recognized under
+    # "name" key mode, where $::daily_data is keyed by filename, not by $::favorites_list's
+    # full paths.
+    set fav_keys {}
+    foreach p $::favorites_list { lappend fav_keys [state-key $p] }
     set new_data {}
     dict for {fp fdata} $::daily_data {
-        if {$fp in $::favorites_list} {
+        if {$fp in $fav_keys} {
             dict set new_data $fp $fdata
         } else {
             if {[dict exists $fdata $today]} {
@@ -412,9 +443,9 @@ proc daily-cleanup {} {
 }
 
 proc daily-clear {filepath} {
-    set filepath [file normalize $filepath]
-    if {[dict exists $::daily_data $filepath]} {
-        dict unset ::daily_data $filepath
+    set key [state-key $filepath]
+    if {[dict exists $::daily_data $key]} {
+        dict unset ::daily_data $key
     }
     state-save
 }
@@ -449,6 +480,8 @@ set ::cfg_browser_subdirs 1
 set ::cfg_repetition_scope   100
 set ::cfg_repetition_min_len 4
 set ::cfg_repetition_hidden  0
+set ::cfg_sentence_short_max 7
+set ::cfg_sentence_long_min  16
 set ::cfg_spell_lang ""
 set ::cfg_spell_highlight 0
 set ::cfg_analysis_ignore_comments 0
@@ -480,8 +513,13 @@ set ::cfg_dark_mode          1
 set ::cfg_key_dark_toggle    "Control-d"
 set ::cfg_browser              1
 set ::cfg_console_center_alert 1
+# tui_mouse: off by default - claims the terminal's own mouse reporting,
+# which usually disables its native click-drag text selection/copy (most
+# terminals let Shift+drag bypass this and select natively regardless)
+set ::cfg_tui_mouse 0
 set ::cfg_line_numbers   0
 set ::cfg_cursor_restore 1
+set ::cfg_cursor_key_mode "path"
 set ::cfg_toc_pinned     0
 set ::cfg_block_cursor_gui     1
 set ::cfg_block_cursor_console 1
@@ -557,6 +595,9 @@ set ::timer_schedule_id    ""
 set ::timer_alert_shown    0
 set ::cfg_autosave_enabled  1
 set ::cfg_autosave_interval 1
+# Minimum seconds between two recomputations of the cursor_percent/cursor_chars/
+# cursor_words status tokens (0 = on every refresh). See cstat-due in common.tcl.
+set ::cfg_cursor_stats_interval 2
 set ::autosave_last_time    0
 set ::autosave_schedule_id  ""
 set ::fullscreen 0
@@ -849,12 +890,16 @@ proc ini-load {} {
                 repetition_scope     { set ::cfg_repetition_scope     $v }
                 repetition_min_len   { set ::cfg_repetition_min_len   $v }
                 repetition_hidden    { set ::cfg_repetition_hidden    [string is true $v] }
+                sentence_short_max   { if {[string is integer -strict $v] && $v >= 1} { set ::cfg_sentence_short_max $v } }
+                sentence_long_min    { if {[string is integer -strict $v] && $v >= 2} { set ::cfg_sentence_long_min  $v } }
                 spell_lang           { set ::cfg_spell_lang           $v }
                 spell_highlight      { set ::cfg_spell_highlight      [string is true $v] }
                 analysis_ignore_comments { set ::cfg_analysis_ignore_comments [string is true $v] }
                 console_center_alert { set ::cfg_console_center_alert [string is true $v] }
+                tui_mouse            { set ::cfg_tui_mouse            [string is true $v] }
                 line_numbers     { set ::cfg_line_numbers   [string is true $v] }
                 cursor_restore   { set ::cfg_cursor_restore [string is true $v] }
+                cursor_key_mode  { set ::cfg_cursor_key_mode [expr {$v eq "name" ? "name" : "path"}] }
                 toc_pinned       { set ::cfg_toc_pinned    [string is true $v] }
                 block_cursor         { set ::cfg_block_cursor_gui     [string is true $v]
                                        set ::cfg_block_cursor_console [string is true $v] }
@@ -927,6 +972,9 @@ proc ini-load {} {
                 tui_col_sel_bg   { set ::cfg_tui_color_sel_bg   $v }
                 autosave_enabled  { set ::cfg_autosave_enabled  [string is true $v] }
                 autosave_interval { set ::cfg_autosave_interval $v }
+                cursor_stats_interval {
+                    if {[string is integer -strict $v] && $v >= 0} { set ::cfg_cursor_stats_interval $v }
+                }
             }
         }
     }
@@ -977,6 +1025,10 @@ proc ini-save {} {
     puts $fh "repetition_min_len   = $::cfg_repetition_min_len"
     puts $fh "% repetition_hidden: also flag hidden-substring repetitions (e.g. 'tour' in 'alentours')"
     puts $fh "repetition_hidden    = [expr {$::cfg_repetition_hidden    ? "yes" : "no"}]"
+    puts $fh "% sentence_short_max / sentence_long_min: word thresholds of the sentence-length tool"
+    puts $fh "% (short = up to short_max words, long = long_min words or more, medium = in between)"
+    puts $fh "sentence_short_max   = $::cfg_sentence_short_max"
+    puts $fh "sentence_long_min    = $::cfg_sentence_long_min"
     puts $fh "% spell_lang: hunspell dictionary name (e.g. fr_FR); empty = derive from 'lang'"
     puts $fh "spell_lang           = $::cfg_spell_lang"
     puts $fh "% spell_highlight: underline misspelled words (visible lines only) in the editor"
@@ -990,6 +1042,10 @@ proc ini-save {} {
     puts $fh "markdown_support     = [expr {$::cfg_markdown_support     ? "yes" : "no"}]"
     puts $fh "split_shrink_margin  = [expr {$::cfg_split_shrink_margin  ? "yes" : "no"}]"
     puts $fh "console_center_alert = [expr {$::cfg_console_center_alert ? "yes" : "no"}]"
+    puts $fh "% tui_mouse: click to place the cursor, click-drag to select, wheel to scroll"
+    puts $fh "% (TUI only; usually disables the terminal's own click-drag selection - most"
+    puts $fh "% terminals let Shift+drag bypass this and select natively regardless)"
+    puts $fh "tui_mouse            = [expr {$::cfg_tui_mouse            ? "yes" : "no"}]"
     puts $fh "% bar: show the editor status bar (no = hide it; the browser bar is unaffected; search field and ESC menu still appear, sized by bar_height)"
     puts $fh "bar                  = [expr {$::cfg_bar_show            ? "yes" : "no"}]"
     puts $fh "line_numbers         = [expr {$::cfg_line_numbers         ? "yes" : "no"}]"
@@ -997,6 +1053,8 @@ proc ini-save {} {
     puts $fh "limit_width_enabled  = [expr {$::cfg_limit_width_enabled  ? "yes" : "no"}]"
     puts $fh "limit_width          = $::cfg_limit_width"
     puts $fh "cursor_restore       = [expr {$::cfg_cursor_restore       ? "yes" : "no"}]"
+    puts $fh "% cursor_key_mode: \"path\" (per exact file location, default) or \"name\" (by filename only, ignoring its folder)"
+    puts $fh "cursor_key_mode      = $::cfg_cursor_key_mode"
     puts $fh "toc_pinned           = [expr {$::cfg_toc_pinned           ? "yes" : "no"}]"
     puts $fh "block_cursor_gui     = [expr {$::cfg_block_cursor_gui     ? "yes" : "no"}]"
     puts $fh "block_cursor_console = [expr {$::cfg_block_cursor_console ? "yes" : "no"}]"
@@ -1023,6 +1081,9 @@ proc ini-save {} {
     puts $fh "\[misc\]"
     puts $fh "autosave_enabled  = [expr {$::cfg_autosave_enabled  ? "yes" : "no"}]"
     puts $fh "autosave_interval = $::cfg_autosave_interval"
+    puts $fh "% cursor_stats_interval: seconds between two updates of the cursor_percent/cursor_chars/"
+    puts $fh "% cursor_words status tokens (0 = every refresh; raise it on slow machines)"
+    puts $fh "cursor_stats_interval = $::cfg_cursor_stats_interval"
     puts $fh ""
     puts $fh "= tui_colors ="
     puts $fh "\[tui_colors\]"
@@ -1568,6 +1629,7 @@ dict set ::i18n en {
     help_sel_info      "Selection info"
     help_words_chars   "Words: %-8d  Chars: %d"
     help_words_no_comments "Words, no comments: %d"
+    help_cursor_pct    "Cursor position: %d (%.2f%%)"
     help_k_save        "Save"
     help_k_undo        "Undo"
     help_k_redo        "Redo"
@@ -1615,6 +1677,21 @@ dict set ::i18n en {
     br_spellcheck_no_suggestions "(no suggestions)"
     br_spellcheck_unavailable "Spell checker unavailable (dictionary '%s' not found)."
     br_synonyms_title       "Synonyms"
+    br_sentences_title      "Sentence Length"
+    br_sentences_short_max  "Short sentences up to (words):"
+    br_sentences_long_min   "Long sentences from (words):"
+    br_sentences_short      "Short (up to %d words)"
+    br_sentences_medium     "Medium (%d to %d words)"
+    br_sentences_long       "Long (%d words or more)"
+    br_sentences_lbl_short  "short"
+    br_sentences_lbl_medium "medium"
+    br_sentences_lbl_long   "long"
+    br_sentences_recompute  "Recompute"
+    br_sentences_highlight  "Highlight in editor"
+    br_sentences_clear      "Clear highlight"
+    br_sentences_empty      "No sentences found."
+    br_sentences_count      "%d sentences"
+    br_sentences_total      "Total"
     br_synonyms_prompt      "Word:"
     br_synonyms_empty       "No synonyms found."
     br_synonyms_unavailable "Thesaurus unavailable (dictionary '%s' not found)."
@@ -1629,6 +1706,7 @@ dict set ::i18n en {
     autosave_section       "Autosave"
     autosave_enabled       "Autosave:"
     autosave_interval      "Interval (min):"
+    tui_mouse_enabled      "Mouse:"
     config_tab_theme         "Theme"
     theme_preset_section     "Presets"
     theme_preset_apply_hint  "space: apply"
@@ -1672,6 +1750,11 @@ dict set ::i18n_gui en {
     profile_config_dark_mode "Dark mode:"
     profile_config_apply   "Apply"
     profile_config_cancel  "Cancel"
+    profile_config_new_profile          "New..."
+    profile_config_new_profile_title    "New profile"
+    profile_config_new_profile_prompt   "Name:"
+    profile_config_new_profile_invalid  "Profile name must contain only letters, digits, and underscores."
+    profile_config_new_profile_exists   "A profile named \"%s\" already exists."
     br_key_new             "new"
     br_key_scratchpad      "scratchpad"
     br_key_fav             "fav"
@@ -1731,7 +1814,7 @@ dict set ::i18n_gui en {
     config_statusbar_left  "Left:"
     config_statusbar_center "Center:"
     config_statusbar_right "Right:"
-    config_statusbar_tokens "Tokens: workspace  filename  dirty  sel  ln  col  words  chars  goal  clock  timer  space  help_bar"
+    config_statusbar_tokens "Tokens: workspace  filename  dirty  sel  ln  col  words  chars  cursor_percent  cursor_chars  cursor_words  goal  clock  timer  space  help_bar"
     config_editor_section  "Editor"
     config_heading_marker  "Heading marker:"
     config_tab_schemes     "Schemes"
@@ -1775,6 +1858,7 @@ dict set ::i18n_gui en {
     config_hemingway_mode        "Hemingway mode (no delete):"
     config_split_shrink_margin   "Shrink margin in split view:"
     config_cursor_restore        "Restore cursor position:"
+    config_cursor_key_mode       "Remember position/stats by:"
     config_toc_pinned            "Pin TOC to right panel:"
     profile_config_line_spacing  "Line spacing (%):"
     profile_config_bar_height    "Bar height:"
@@ -1849,6 +1933,7 @@ dict set ::i18n de {
     help_sel_info      "Auswahlinfo"
     help_words_chars   "Woerter: %-8d  Zeichen: %d"
     help_words_no_comments "Woerter ohne Kommentare: %d"
+    help_cursor_pct    "Cursorposition: %d (%.2f%%)"
     help_k_save        "Speichern"
     help_k_undo        "Rueckgaengig"
     help_k_redo        "Wiederherstellen"
@@ -1896,6 +1981,21 @@ dict set ::i18n de {
     br_spellcheck_no_suggestions "(keine Vorschlaege)"
     br_spellcheck_unavailable "Rechtschreibpruefung nicht verfuegbar (Woerterbuch '%s' nicht gefunden)."
     br_synonyms_title       "Synonyme"
+    br_sentences_title      "Satzlänge"
+    br_sentences_short_max  "Kurze Sätze bis (Wörter):"
+    br_sentences_long_min   "Lange Sätze ab (Wörter):"
+    br_sentences_short      "Kurz (bis %d Wörter)"
+    br_sentences_medium     "Mittel (%d bis %d Wörter)"
+    br_sentences_long       "Lang (%d Wörter oder mehr)"
+    br_sentences_lbl_short  "kurz"
+    br_sentences_lbl_medium "mittel"
+    br_sentences_lbl_long   "lang"
+    br_sentences_recompute  "Neu berechnen"
+    br_sentences_highlight  "Im Editor markieren"
+    br_sentences_clear      "Markierung entfernen"
+    br_sentences_empty      "Keine Sätze gefunden."
+    br_sentences_count      "%d Sätze"
+    br_sentences_total      "Gesamt"
     br_synonyms_prompt      "Wort:"
     br_synonyms_empty       "Keine Synonyme gefunden."
     br_synonyms_unavailable "Synonymwoerterbuch nicht verfuegbar (Woerterbuch '%s' nicht gefunden)."
@@ -1910,6 +2010,7 @@ dict set ::i18n de {
     autosave_section       "Autospeichern"
     autosave_enabled       "Autospeichern:"
     autosave_interval      "Intervall (Min):"
+    tui_mouse_enabled      "Maus:"
     config_tab_theme         "Theme"
     theme_preset_section     "Vorlagen"
     theme_preset_apply_hint  "Leertaste: anwenden"
@@ -1953,6 +2054,11 @@ dict set ::i18n_gui de {
     profile_config_dark_mode "Dunkler Modus:"
     profile_config_apply   "Anwenden"
     profile_config_cancel  "Abbrechen"
+    profile_config_new_profile          "Neu..."
+    profile_config_new_profile_title    "Neues Profil"
+    profile_config_new_profile_prompt   "Name:"
+    profile_config_new_profile_invalid  "Der Profilname darf nur Buchstaben, Ziffern und Unterstriche enthalten."
+    profile_config_new_profile_exists   "Ein Profil namens \"%s\" existiert bereits."
     br_key_new             "neu"
     br_key_scratchpad      "notizen"
     br_key_fav             "fav"
@@ -2012,7 +2118,7 @@ dict set ::i18n_gui de {
     config_statusbar_left  "Links:"
     config_statusbar_center "Mitte:"
     config_statusbar_right "Rechts:"
-    config_statusbar_tokens "Tokens: workspace  filename  dirty  sel  ln  col  words  chars  goal  clock  timer  space  help_bar"
+    config_statusbar_tokens "Tokens: workspace  filename  dirty  sel  ln  col  words  chars  cursor_percent  cursor_chars  cursor_words  goal  clock  timer  space  help_bar"
     config_editor_section  "Editor"
     config_heading_marker  "Uberschrift-Marker:"
     config_tab_schemes     "Schemata"
@@ -2056,6 +2162,7 @@ dict set ::i18n_gui de {
     config_hemingway_mode        "Hemingway-Modus (kein Loschen):"
     config_split_shrink_margin   "Rand in geteilter Ansicht verkleinern:"
     config_cursor_restore        "Cursorposition wiederherstellen:"
+    config_cursor_key_mode       "Position/Statistik merken nach:"
     config_toc_pinned            "Inhaltsverzeichnis anheften (rechts):"
     profile_config_line_spacing  "Zeilenabstand (%):"
     profile_config_bar_height    "Leistenhohe:"
@@ -2130,6 +2237,7 @@ dict set ::i18n es {
     help_sel_info      "Info de seleccion"
     help_words_chars   "Palabras: %-8d  Caracteres: %d"
     help_words_no_comments "Palabras sin comentarios: %d"
+    help_cursor_pct    "Posición del cursor: %d (%.2f%%)"
     help_k_save        "Guardar"
     help_k_undo        "Deshacer"
     help_k_redo        "Rehacer"
@@ -2177,6 +2285,21 @@ dict set ::i18n es {
     br_spellcheck_no_suggestions "(sin sugerencias)"
     br_spellcheck_unavailable "Corrector ortografico no disponible (diccionario '%s' no encontrado)."
     br_synonyms_title       "Sinonimos"
+    br_sentences_title      "Longitud de frases"
+    br_sentences_short_max  "Frases cortas hasta (palabras):"
+    br_sentences_long_min   "Frases largas desde (palabras):"
+    br_sentences_short      "Cortas (hasta %d palabras)"
+    br_sentences_medium     "Medias (%d a %d palabras)"
+    br_sentences_long       "Largas (%d palabras o mas)"
+    br_sentences_lbl_short  "cortas"
+    br_sentences_lbl_medium "medias"
+    br_sentences_lbl_long   "largas"
+    br_sentences_recompute  "Recalcular"
+    br_sentences_highlight  "Resaltar en el editor"
+    br_sentences_clear      "Quitar resaltado"
+    br_sentences_empty      "No se encontraron frases."
+    br_sentences_count      "%d frases"
+    br_sentences_total      "Total"
     br_synonyms_prompt      "Palabra:"
     br_synonyms_empty       "No se encontraron sinonimos."
     br_synonyms_unavailable "Diccionario de sinonimos no disponible (diccionario '%s' no encontrado)."
@@ -2191,6 +2314,7 @@ dict set ::i18n es {
     autosave_section       "Autoguardado"
     autosave_enabled       "Autoguardado:"
     autosave_interval      "Intervalo (min):"
+    tui_mouse_enabled      "Ratón:"
     config_tab_theme         "Tema"
     theme_preset_section     "Preajustes"
     theme_preset_apply_hint  "espacio: aplicar"
@@ -2234,6 +2358,11 @@ dict set ::i18n_gui es {
     profile_config_dark_mode "Modo oscuro:"
     profile_config_apply   "Aplicar"
     profile_config_cancel  "Cancelar"
+    profile_config_new_profile          "Nuevo..."
+    profile_config_new_profile_title    "Nuevo perfil"
+    profile_config_new_profile_prompt   "Nombre:"
+    profile_config_new_profile_invalid  "El nombre del perfil solo puede contener letras, numeros y guiones bajos."
+    profile_config_new_profile_exists   "Ya existe un perfil llamado \"%s\"."
     br_key_new             "nuevo"
     br_key_scratchpad      "notas"
     br_key_fav             "fav"
@@ -2293,7 +2422,7 @@ dict set ::i18n_gui es {
     config_statusbar_left  "Izquierda:"
     config_statusbar_center "Centro:"
     config_statusbar_right "Derecha:"
-    config_statusbar_tokens "Tokens: workspace  filename  dirty  sel  ln  col  words  chars  goal  clock  timer  space  help_bar"
+    config_statusbar_tokens "Tokens: workspace  filename  dirty  sel  ln  col  words  chars  cursor_percent  cursor_chars  cursor_words  goal  clock  timer  space  help_bar"
     config_editor_section  "Editor"
     config_heading_marker  "Marcador de titulo:"
     config_tab_schemes     "Esquemas"
@@ -2337,6 +2466,7 @@ dict set ::i18n_gui es {
     config_hemingway_mode        "Modo Hemingway (sin borrar):"
     config_split_shrink_margin   "Reducir margen en vista dividida:"
     config_cursor_restore        "Restaurar posicion del cursor:"
+    config_cursor_key_mode       "Recordar posicion/estadisticas por:"
     config_toc_pinned            "Fijar tabla de contenidos (derecha):"
     profile_config_line_spacing  "Interlineado (%):"
     profile_config_bar_height    "Altura de barra:"
@@ -2411,6 +2541,7 @@ dict set ::i18n fr {
     help_sel_info      "Infos sélection"
     help_words_chars   "Mots : %-8d  Caract. : %d"
     help_words_no_comments "Mots hors commentaires : %d"
+    help_cursor_pct    "Position du curseur : %d (%.2f%%)"
     help_k_save        "Enregistrer"
     help_k_undo        "Annuler"
     help_k_redo        "Rétablir"
@@ -2458,6 +2589,21 @@ dict set ::i18n fr {
     br_spellcheck_no_suggestions "(aucune suggestion)"
     br_spellcheck_unavailable "Correcteur orthographique indisponible (dictionnaire '%s' introuvable)."
     br_synonyms_title       "Synonymes"
+    br_sentences_title      "Longueur des phrases"
+    br_sentences_short_max  "Phrases courtes jusqu'à (mots) :"
+    br_sentences_long_min   "Phrases longues à partir de (mots) :"
+    br_sentences_short      "Courtes (jusqu'à %d mots)"
+    br_sentences_medium     "Moyennes (%d à %d mots)"
+    br_sentences_long       "Longues (%d mots ou plus)"
+    br_sentences_lbl_short  "courtes"
+    br_sentences_lbl_medium "moyennes"
+    br_sentences_lbl_long   "longues"
+    br_sentences_recompute  "Recalculer"
+    br_sentences_highlight  "Surligner dans l'éditeur"
+    br_sentences_clear      "Effacer le surlignage"
+    br_sentences_empty      "Aucune phrase trouvée."
+    br_sentences_count      "%d phrases"
+    br_sentences_total      "Total"
     br_synonyms_prompt      "Mot :"
     br_synonyms_empty       "Aucun synonyme trouvé."
     br_synonyms_unavailable "Dictionnaire des synonymes indisponible (dictionnaire '%s' introuvable)."
@@ -2472,6 +2618,7 @@ dict set ::i18n fr {
     autosave_section       "Sauvegarde auto"
     autosave_enabled       "Sauvegarde auto :"
     autosave_interval      "Intervalle (min) :"
+    tui_mouse_enabled      "Souris :"
     config_tab_theme         "Thème"
     theme_preset_section     "Thèmes prédéfinis"
     theme_preset_apply_hint  "espace : appliquer"
@@ -2515,6 +2662,11 @@ dict set ::i18n_gui fr {
     profile_config_dark_mode "Mode sombre :"
     profile_config_apply   "Appliquer"
     profile_config_cancel  "Annuler"
+    profile_config_new_profile          "Nouveau..."
+    profile_config_new_profile_title    "Nouveau profil"
+    profile_config_new_profile_prompt   "Nom :"
+    profile_config_new_profile_invalid  "Le nom du profil ne doit contenir que des lettres, chiffres et underscores (_)."
+    profile_config_new_profile_exists   "Un profil nommé \"%s\" existe déjà."
     br_key_new             "nouveau"
     br_key_scratchpad      "bloc-notes"
     br_key_fav             "fav"
@@ -2574,7 +2726,7 @@ dict set ::i18n_gui fr {
     config_statusbar_left  "Gauche :"
     config_statusbar_center "Centre :"
     config_statusbar_right "Droite :"
-    config_statusbar_tokens "Tokens : workspace  filename  dirty  sel  ln  col  words  chars  goal  clock  timer  space  help_bar"
+    config_statusbar_tokens "Tokens : workspace  filename  dirty  sel  ln  col  words  chars  cursor_percent  cursor_chars  cursor_words  goal  clock  timer  space  help_bar"
     config_editor_section  "Editeur"
     config_heading_marker  "Marqueur de titre :"
     config_tab_schemes     "Schemas"
@@ -2618,6 +2770,7 @@ dict set ::i18n_gui fr {
     config_hemingway_mode        "Mode Hemingway (sans suppression) :"
     config_split_shrink_margin   "Reduire marge en vue split :"
     config_cursor_restore        "Restaurer position curseur :"
+    config_cursor_key_mode       "Retenir position/stats par :"
     config_toc_pinned            "Ancrer table des matieres (droite) :"
     profile_config_line_spacing  "Interligne (%) :"
     profile_config_bar_height    "Hauteur barre :"
@@ -2692,6 +2845,7 @@ dict set ::i18n ko {
     help_sel_info      "선택 정보"
     help_words_chars   "단어: %-8d  문자: %d"
     help_words_no_comments "주석 제외 단어: %d"
+    help_cursor_pct    "커서 위치: %d (%.2f%%)"
     help_k_save        "저장"
     help_k_undo        "실행 취소"
     help_k_redo        "다시 실행"
@@ -2739,6 +2893,21 @@ dict set ::i18n ko {
     br_spellcheck_no_suggestions "(제안 없음)"
     br_spellcheck_unavailable "맞춤법 검사 사용 불가 (사전 '%s'을 찾을 수 없습니다)."
     br_synonyms_title       "동의어"
+    br_sentences_title      "문장 길이"
+    br_sentences_short_max  "짧은 문장 (최대 단어 수):"
+    br_sentences_long_min   "긴 문장 (최소 단어 수):"
+    br_sentences_short      "짧음 (%d 단어 이하)"
+    br_sentences_medium     "보통 (%d~%d 단어)"
+    br_sentences_long       "김 (%d 단어 이상)"
+    br_sentences_lbl_short  "짧음"
+    br_sentences_lbl_medium "보통"
+    br_sentences_lbl_long   "김"
+    br_sentences_recompute  "다시 계산"
+    br_sentences_highlight  "편집기에서 강조"
+    br_sentences_clear      "강조 지우기"
+    br_sentences_empty      "문장이 없습니다."
+    br_sentences_count      "%d 문장"
+    br_sentences_total      "합계"
     br_synonyms_prompt      "단어:"
     br_synonyms_empty       "동의어를 찾을 수 없습니다."
     br_synonyms_unavailable "동의어 사전 사용 불가 (사전 '%s'을 찾을 수 없습니다)."
@@ -2753,6 +2922,7 @@ dict set ::i18n ko {
     autosave_section       "자동 저장"
     autosave_enabled       "자동 저장:"
     autosave_interval      "간격 (분):"
+    tui_mouse_enabled      "마우스:"
     config_tab_theme         "테마"
     theme_preset_section     "프리셋"
     theme_preset_apply_hint  "스페이스: 적용"
@@ -2796,6 +2966,11 @@ dict set ::i18n_gui ko {
     profile_config_dark_mode "어두운 모드:"
     profile_config_apply   "적용"
     profile_config_cancel  "취소"
+    profile_config_new_profile          "새로 만들기..."
+    profile_config_new_profile_title    "새 프로필"
+    profile_config_new_profile_prompt   "이름:"
+    profile_config_new_profile_invalid  "프로필 이름에는 문자, 숫자, 밑줄만 사용할 수 있습니다."
+    profile_config_new_profile_exists   "\"%s\" 프로필이 이미 존재합니다."
     br_key_new             "새로운"
     br_key_scratchpad      "메모장"
     br_key_fav             "즐겨찾기"
@@ -2855,7 +3030,7 @@ dict set ::i18n_gui ko {
     config_statusbar_left  "왼쪽:"
     config_statusbar_center "가운데:"
     config_statusbar_right "오른쪽:"
-    config_statusbar_tokens "토큰: workspace  filename  dirty  sel  ln  col  words  chars  goal  clock  timer  space  help_bar"
+    config_statusbar_tokens "토큰: workspace  filename  dirty  sel  ln  col  words  chars  cursor_percent  cursor_chars  cursor_words  goal  clock  timer  space  help_bar"
     config_editor_section  "편집기"
     config_heading_marker  "제목 마커:"
     config_tab_schemes     "색상 구성표"
@@ -2899,6 +3074,7 @@ dict set ::i18n_gui ko {
     config_hemingway_mode        "헤밍웨이 모드 (삭제 불가):"
     config_split_shrink_margin   "분할 보기에서 여백 축소:"
     config_cursor_restore        "커서 위치 복원:"
+    config_cursor_key_mode       "위치/통계 기억 기준:"
     config_toc_pinned            "목차 패널 고정 (오른쪽):"
     profile_config_line_spacing  "줄 간격 (%):"
     profile_config_bar_height    "바 높이:"
@@ -2973,6 +3149,7 @@ dict set ::i18n no {
     help_sel_info      "Valginformasjon"
     help_words_chars   "Ord: %-8d  Tegn: %d"
     help_words_no_comments "Ord uten kommentarer: %d"
+    help_cursor_pct    "Markørposisjon: %d (%.2f%%)"
     help_k_save        "Lagre"
     help_k_undo        "Angre"
     help_k_redo        "Gjør igjen"
@@ -3020,6 +3197,21 @@ dict set ::i18n no {
     br_spellcheck_no_suggestions "(ingen forslag)"
     br_spellcheck_unavailable "Stavekontroll utilgjengelig (ordbok '%s' ikke funnet)."
     br_synonyms_title       "Synonymer"
+    br_sentences_title      "Setningslengde"
+    br_sentences_short_max  "Korte setninger opptil (ord):"
+    br_sentences_long_min   "Lange setninger fra (ord):"
+    br_sentences_short      "Korte (opptil %d ord)"
+    br_sentences_medium     "Middels (%d til %d ord)"
+    br_sentences_long       "Lange (%d ord eller mer)"
+    br_sentences_lbl_short  "korte"
+    br_sentences_lbl_medium "middels"
+    br_sentences_lbl_long   "lange"
+    br_sentences_recompute  "Beregn på nytt"
+    br_sentences_highlight  "Merk i editoren"
+    br_sentences_clear      "Fjern merking"
+    br_sentences_empty      "Ingen setninger funnet."
+    br_sentences_count      "%d setninger"
+    br_sentences_total      "Totalt"
     br_synonyms_prompt      "Ord:"
     br_synonyms_empty       "Ingen synonymer funnet."
     br_synonyms_unavailable "Synonymordbok utilgjengelig (ordbok '%s' ikke funnet)."
@@ -3034,6 +3226,7 @@ dict set ::i18n no {
     autosave_section       "Autolagring"
     autosave_enabled       "Autolagring:"
     autosave_interval      "Intervall (min):"
+    tui_mouse_enabled      "Mus:"
     config_tab_theme         "Tema"
     theme_preset_section     "Forhåndsvalg"
     theme_preset_apply_hint  "mellomrom: bruk"
@@ -3077,6 +3270,11 @@ dict set ::i18n_gui no {
     profile_config_dark_mode "Mørk modus:"
     profile_config_apply   "Bruk"
     profile_config_cancel  "Avbryt"
+    profile_config_new_profile          "Ny..."
+    profile_config_new_profile_title    "Ny profil"
+    profile_config_new_profile_prompt   "Navn:"
+    profile_config_new_profile_invalid  "Profilnavnet kan bare inneholde bokstaver, tall og understrek."
+    profile_config_new_profile_exists   "En profil med navnet \"%s\" finnes allerede."
     br_key_new             "ny"
     br_key_scratchpad      "notisbok"
     br_key_fav             "favoritt"
@@ -3136,7 +3334,7 @@ dict set ::i18n_gui no {
     config_statusbar_left  "Venstre:"
     config_statusbar_center "Senter:"
     config_statusbar_right "Hoyre:"
-    config_statusbar_tokens "Tokens: workspace  filename  dirty  sel  ln  col  words  chars  goal  clock  timer  space  help_bar"
+    config_statusbar_tokens "Tokens: workspace  filename  dirty  sel  ln  col  words  chars  cursor_percent  cursor_chars  cursor_words  goal  clock  timer  space  help_bar"
     config_editor_section  "Editor"
     config_heading_marker  "Overskrift-markering:"
     config_tab_schemes     "Fargeskkjema"
@@ -3180,6 +3378,7 @@ dict set ::i18n_gui no {
     config_hemingway_mode        "Hemingway-modus (ingen sletting):"
     config_split_shrink_margin   "Krymp margin i delt visning:"
     config_cursor_restore        "Gjenopprett markrorposisjon:"
+    config_cursor_key_mode       "Husk posisjon/statistikk etter:"
     config_toc_pinned            "Fest TOC-panel (hoeyre):"
     profile_config_line_spacing  "Linjeavstand (%):"
     profile_config_bar_height    "Linjehory de:"
@@ -3443,6 +3642,59 @@ proc status-zone-of {tok} {
     return ""
 }
 
+# --- throttled cursor stats (cursor_percent / cursor_chars / cursor_words) -----
+# Each of these needs the character and word counts of the text between the start
+# of the document and the cursor: a full scan of everything above the cursor. Doing
+# that on every keystroke (GUI) or on every 50 ms tick (TUI, timer/autosave) makes
+# slow machines crawl on long documents, and a percentage does not need to be real
+# time. So the scan runs at most once per ::cfg_cursor_stats_interval seconds
+# (stretched to 10x the measured scan cost, so a slow machine self-limits to ~10%
+# CPU), the cached {cc wc} pair is served in between, and callers arrange one
+# trailing refresh (GUI: cstat-schedule; TUI: ::cstat_stale makes the input loop
+# wake up) so a stale value never stays on screen once the cursor stops moving.
+# The cache is keyed (document + editor): a different document is scanned at once.
+set ::cstat_at    0       ;# ms clock of the last scan, 0 = never
+set ::cstat_cost  0       ;# ms the last scan took
+set ::cstat_key   ""
+set ::cstat_val   {0 0}   ;# {cc wc} as of the last scan
+set ::cstat_stale 0       ;# TUI: 1 = last call served the cache, wake up soon
+set ::cstat_after_id ""   ;# GUI: pending trailing refresh
+
+proc cstat-now {} {
+    if {[catch {clock milliseconds} ms]} { set ms [expr {[clock seconds] * 1000}] }
+    return $ms
+}
+
+proc cstat-wait {} {
+    return [expr {max($::cfg_cursor_stats_interval * 1000, $::cstat_cost * 10)}]
+}
+
+# 1 when the cached values are unusable/too old for `key` and a scan is due.
+proc cstat-due {key} {
+    if {$::cfg_cursor_stats_interval <= 0 || $key ne $::cstat_key || $::cstat_at == 0} { return 1 }
+    return [expr {[cstat-now] - $::cstat_at >= [cstat-wait]}]
+}
+
+# Record a scan that started at $t0 (from cstat-now) and gave $cc chars / $wc words.
+proc cstat-store {key t0 cc wc} {
+    set ::cstat_key $key
+    set ::cstat_val [list $cc $wc]
+    set ::cstat_at  [cstat-now]
+    set ::cstat_cost [expr {$::cstat_at - $t0}]
+    set ::cstat_stale 0
+}
+
+# GUI trailing refresh: re-run the status update once the cache has expired.
+proc cstat-schedule {} {
+    if {$::cstat_after_id ne ""} return
+    set ms [expr {[cstat-wait] - ([cstat-now] - $::cstat_at)}]
+    if {$ms < 50} { set ms 50 }
+    set ::cstat_after_id [after $ms {
+        set ::cstat_after_id ""
+        if {[info procs gui-status-update] ne ""} { gui-status-update }
+    }]
+}
+
 proc status-build {tokens state} {
     set fn    [dict get $state fn]
     set dirty [dict get $state dirty]
@@ -3455,6 +3707,9 @@ proc status-build {tokens state} {
     set clk   [dict get $state clock]
     set timer [dict get $state timer]
     set rdonly [expr {[dict exists $state readonly] ? [dict get $state readonly] : 0}]
+    set cursor_pct [expr {[dict exists $state cursor_pct] ? [dict get $state cursor_pct] : 0}]
+    set cursor_cc  [expr {[dict exists $state cursor_cc]  ? [dict get $state cursor_cc]  : 0}]
+    set cursor_wc  [expr {[dict exists $state cursor_wc]  ? [dict get $state cursor_wc]  : 0}]
     set result ""
     foreach tok $tokens {
         switch -- $tok {
@@ -3472,6 +3727,9 @@ proc status-build {tokens state} {
             col      { append result [format "  Col %-3d" $col] }
             words    { append result "  ${words}w" }
             chars    { append result "  ${chars}c" }
+            cursor_percent { append result [format "  %d%%" $cursor_pct] }
+            cursor_chars   { append result "  ${cursor_cc}c" }
+            cursor_words   { append result "  ${cursor_wc}w" }
             goal     { if {$::cfg_word_goal > 0} { append result [format "  %d/%d" [daily-today $words] $::cfg_word_goal] } }
             clock    { append result "  $clk" }
             timer    { if {$::cfg_chrono_show} {
@@ -3667,13 +3925,172 @@ proc analyse-structure {fpath} {
             lassign $hl title level
             set cur_title $title
             set cur_level $level
-            set cur_words 0
+            # The heading line's own words (title text, plus its markers -
+            # counted exactly like any other line, same as the plain "Words"
+            # count elsewhere) belong to the section it opens, not nowhere -
+            # otherwise the sum of all sections' words falls short of the
+            # document's real total word count by one heading line's worth
+            # of words per heading.
+            set cur_words [llength [regexp -all -inline {\S+} $line]]
         } else {
             incr cur_words [llength [regexp -all -inline {\S+} $line]]
         }
     }
     lappend sections [list $cur_title $cur_level $cur_words]
     return $sections
+}
+
+# --- sentence length (short / medium / long) -------------------------------
+#
+# A line is a paragraph: a sentence never spans a line break. Heading and
+# comment lines are not prose and are skipped everywhere (report and editor
+# highlight alike).
+
+# Lowercase abbreviations whose trailing "." does not end a sentence.
+set ::sentence_abbrevs {m mm mme mmes mlle mlles dr pr me mgr st ste mr mrs ms prof sr jr vs cf}
+
+# Words of $seg: whitespace-separated tokens holding at least one letter or
+# digit (a lone dialogue dash or punctuation mark is not a word).
+proc sentence-count-words {seg} {
+    set n 0
+    foreach w [regexp -all -inline {\S+} $seg] {
+        if {[regexp {[[:alnum:]]} $w]} { incr n }
+    }
+    return $n
+}
+
+# Splits one line into sentences: a list of {start end words} (char offsets,
+# end exclusive; sentences without any word are dropped). A sentence ends at
+# a run of . ! ? (or an ellipsis) followed by end of line or whitespace,
+# unless it is an abbreviation / initial ("M.", "Mme.", "J."), or the text
+# goes on with a lowercase letter (dialogue tag "- Vraiment ? dit-il.",
+# ellipsis continuation). Closing quotes and brackets stay with their sentence.
+proc sentence-split-line {line} {
+    set len [string length $line]
+    set res {}
+    set start 0
+    set pos 0
+    set closers "\"'»”’)\]*_"
+    while {$pos < $len} {
+        if {![regexp -indices -start $pos {[.!?…]+} $line m]} break
+        lassign $m a b
+        set k [expr {$b + 1}]
+        set pos $k
+        while {$k < $len && [string first [string index $line $k] $closers] >= 0} { incr k }
+        if {$k < $len && ![string is space [string index $line $k]]} continue
+        if {$b == $a && [string index $line $a] eq "." && $a > 0} {
+            if {[regexp {([[:alpha:]]+)$} [string range $line 0 [expr {$a - 1}]] -> tok]} {
+                if {[string tolower $tok] in $::sentence_abbrevs \
+                        || ([string length $tok] == 1 && [string is upper $tok])} continue
+            }
+        }
+        set nx $k
+        while {$nx < $len && [string is space [string index $line $nx]]} { incr nx }
+        if {$nx < $len && [string is lower [string index $line $nx]]} continue
+        # a closing guillemet / curly quote after a space still belongs here
+        if {$nx < $len && $nx > $k && [string index $line $nx] in [list "»" "”"]} {
+            set after [expr {$nx + 1}]
+            if {$after >= $len || [string is space [string index $line $after]]} {
+                set k $after
+                set nx $after
+                while {$nx < $len && [string is space [string index $line $nx]]} { incr nx }
+            }
+        }
+        set s0 $start
+        while {$s0 < $k && [string is space [string index $line $s0]]} { incr s0 }
+        set n [sentence-count-words [string range $line $s0 [expr {$k - 1}]]]
+        if {$n > 0} { lappend res [list $s0 $k $n] }
+        set start $nx
+        set pos $nx
+    }
+    if {$start < $len} {
+        set s0 $start
+        while {$s0 < $len && [string is space [string index $line $s0]]} { incr s0 }
+        set n [sentence-count-words [string range $line $s0 end]]
+        if {$n > 0} { lappend res [list $s0 $len $n] }
+    }
+    return $res
+}
+
+# short / medium / long for a sentence of $words words.
+proc sentence-class {words short_max long_min} {
+    if {$words <= $short_max} { return short }
+    if {$words >= $long_min} { return long }
+    return medium
+}
+
+# Per-chapter sentence-length counts for $content. Returns
+# {total rows}: total = {short medium long} for the whole text, rows = a list
+# of {level title short medium long}, one per section (same split as
+# analyse-structure; an untitled intro without any sentence is omitted).
+proc sentence-stats {content short_max long_min} {
+    set rows {}
+    set tot [dict create short 0 medium 0 long 0]
+    set cur [dict create short 0 medium 0 long 0]
+    set cur_title ""
+    set cur_level 0
+    foreach line [split $content "\n"] {
+        set hl [heading-level $line]
+        if {$hl ne ""} {
+            if {$cur_title ne "" || [expr {[dict get $cur short] + [dict get $cur medium] + [dict get $cur long]}] > 0} {
+                lappend rows [list $cur_level $cur_title [dict get $cur short] [dict get $cur medium] [dict get $cur long]]
+            }
+            lassign $hl cur_title cur_level
+            set cur [dict create short 0 medium 0 long 0]
+            continue
+        }
+        if {[parse-comment $line]} continue
+        foreach s [sentence-split-line $line] {
+            set c [sentence-class [lindex $s 2] $short_max $long_min]
+            dict incr cur $c
+            dict incr tot $c
+        }
+    }
+    if {$cur_title ne "" || [expr {[dict get $cur short] + [dict get $cur medium] + [dict get $cur long]}] > 0} {
+        lappend rows [list $cur_level $cur_title [dict get $cur short] [dict get $cur medium] [dict get $cur long]]
+    }
+    return [list [list [dict get $tot short] [dict get $tot medium] [dict get $tot long]] $rows]
+}
+
+# Background colours of the short / medium / long sentence highlight.
+proc sentence-colors {} {
+    if {$::cfg_dark_mode} { return [list "#1f5133" "#6b5a12" "#6b2130"] }
+    return [list "#c7ecc9" "#fbe7a0" "#f5bfc7"]
+}
+
+proc sentence-clear-highlight {} {
+    foreach t [list .ed.t [primary-ed]] {
+        if {![winfo exists $t]} continue
+        foreach c {short medium long} { catch {$t tag remove sl_$c 1.0 end} }
+    }
+}
+
+# Tags every sentence of text widget $t with its class colour. Returns the
+# number of sentences marked.
+proc sentence-highlight {t short_max long_min} {
+    sentence-clear-highlight
+    lassign [sentence-colors] c1 c2 c3
+    $t tag configure sl_short  -background $c1
+    $t tag configure sl_medium -background $c2
+    $t tag configure sl_long   -background $c3
+    catch {$t tag raise sel}
+    array set rng {short {} medium {} long {}}
+    set ln 0
+    set n 0
+    foreach line [split [$t get 1.0 end-1c] "\n"] {
+        incr ln
+        if {[heading-level $line] ne "" || [parse-comment $line]} continue
+        foreach s [sentence-split-line $line] {
+            lassign $s a b words
+            set c [sentence-class $words $short_max $long_min]
+            lappend rng($c) $ln.$a $ln.$b
+            incr n
+        }
+    }
+    foreach c {short medium long} {
+        if {[llength $rng($c)]} { $t tag add sl_$c {*}$rng($c) }
+    }
+    return $n
 }
 
 proc _cmp_word_count {counts a b} {
@@ -4140,7 +4557,7 @@ proc br-analyse-shortcut {} {
 }
 
 # Analysis tools launcher - a small chooser dialog listing Structure,
-# Repetitions, Word Occurrences, Spelling and Synonyms. Picking one destroys
+# Repetitions, Word Occurrences, Sentence Length, Spelling and Synonyms. Picking one destroys
 # the menu (releasing its grab) before opening the chosen tool, so only ever
 # one analysis dialog is on screen and grabbing at a time - previously
 # Structure (.adlg) stayed open underneath whichever tool was launched from
@@ -4153,6 +4570,7 @@ proc analyse-menu-open {w which fpath} {
         repetitions { repetitions-dialog $fpath }
         occurrences { word-occurrences-dialog $fpath }
         chapters    { chapter-occurrences-dialog $fpath }
+        sentences   { sentence-dialog $fpath }
         spelling    { spellcheck-dialog $fpath }
         synonyms    { synonyms-prompt }
     }
@@ -4181,11 +4599,13 @@ proc analyse-dialog {fpath} {
         -command [list analyse-menu-open $w occurrences $fpath]
     button $w.btns.chap      -text [t br_chapter_occ_title]  -font $::font_sm -anchor w \
         -command [list analyse-menu-open $w chapters    $fpath]
+    button $w.btns.sent      -text [t br_sentences_title]    -font $::font_sm -anchor w \
+        -command [list analyse-menu-open $w sentences   $fpath]
     button $w.btns.spell     -text [t br_spellcheck_title]   -font $::font_sm -anchor w \
         -command [list analyse-menu-open $w spelling    $fpath]
     button $w.btns.syn       -text [t br_synonyms_title]     -font $::font_sm -anchor w \
         -command [list analyse-menu-open $w synonyms    $fpath]
-    pack $w.btns.structure $w.btns.rep $w.btns.occ $w.btns.chap $w.btns.spell $w.btns.syn \
+    pack $w.btns.structure $w.btns.rep $w.btns.occ $w.btns.chap $w.btns.sent $w.btns.spell $w.btns.syn \
         -fill x -padx 10 -pady 4
 
     button $w.cancel -text [t dlg_cancel] -font $::font_sm -command [list destroy $w]
@@ -4260,6 +4680,189 @@ proc analyse-structure-dialog {fpath} {
     grab $w
     focus $w.btns.ok
     tkwait window $w
+}
+
+# True when $fpath is what the editor currently shows (a scratchpad reaches
+# the analysis tools through a temp file, hence the empty ::filename case).
+proc sentence-file-is-open {fpath} {
+    if {![winfo exists .ed] || ![winfo ismapped .ed]} { return 0 }
+    return [expr {$::filename eq "" || [file normalize $fpath] eq [file normalize $::filename]}]
+}
+
+# Text to analyse: the live editor text when the file is open (so unsaved
+# edits count), the file on disk otherwise.
+proc sentence-content {fpath} {
+    if {[sentence-file-is-open $fpath]} { return [[primary-ed] get 1.0 end-1c] }
+    if {![file exists $fpath]} { return "" }
+    set fd [open $fpath r]
+    chan configure $fd -encoding utf-8
+    set content [read $fd]
+    close $fd
+    return $content
+}
+
+# Reads the two threshold spinboxes (::sl_short_max / ::sl_long_min), fixes
+# invalid values (long must stay above short), persists them when changed.
+proc sentence-thresholds-apply {} {
+    set s $::sl_short_max
+    set l $::sl_long_min
+    if {![string is integer -strict $s] || $s < 1} { set s $::cfg_sentence_short_max }
+    if {![string is integer -strict $l] || $l < 2} { set l $::cfg_sentence_long_min }
+    if {$l <= $s} { set l [expr {$s + 1}] }
+    set ::sl_short_max $s
+    set ::sl_long_min  $l
+    if {$s != $::cfg_sentence_short_max || $l != $::cfg_sentence_long_min} {
+        set ::cfg_sentence_short_max $s
+        set ::cfg_sentence_long_min  $l
+        catch ini-save
+    }
+}
+
+proc sentence-report-row {t head counts} {
+    lassign $counts ns nm nl
+    set n [expr {$ns + $nm + $nl}]
+    $t insert end "\n$head\n" heading_tag
+    if {$n == 0} {
+        $t insert end "    [t br_sentences_empty]\n" dim_tag
+        return
+    }
+    $t insert end "    "
+    foreach {cls cnt} [list short $ns medium $nm long $nl] {
+        set pct [expr {round($cnt * 100.0 / $n)}]
+        $t insert end [format " %s %d%% (%d) " [t br_sentences_lbl_$cls] $pct $cnt] sl_$cls
+        $t insert end "  "
+    }
+    $t insert end "[t br_sentences_count $n]\n" dim_tag
+}
+
+# (Re)computes the per-chapter report and refreshes the legend.
+proc sentence-report-fill {w fpath} {
+    sentence-thresholds-apply
+    set s $::cfg_sentence_short_max
+    set l $::cfg_sentence_long_min
+    $w.leg.short configure -text [t br_sentences_short $s]
+    if {$l - $s >= 2} {
+        $w.leg.medium configure -text [t br_sentences_medium [expr {$s + 1}] [expr {$l - 1}]]
+    } else {
+        $w.leg.medium configure -text "[t br_sentences_lbl_medium]: -"
+    }
+    $w.leg.long configure -text [t br_sentences_long $l]
+
+    lassign [sentence-stats [sentence-content $fpath] $s $l] tot rows
+    set t $w.f.t
+    $t configure -state normal
+    $t delete 1.0 end
+    if {[expr {[lindex $tot 0] + [lindex $tot 1] + [lindex $tot 2]}] == 0} {
+        $t insert end "\n  [t br_sentences_empty]\n" dim_tag
+    } else {
+        foreach row $rows {
+            lassign $row level title ns nm nl
+            set indent [string repeat "  " [expr {max(0, $level - 1)}]]
+            set lvl_str [expr {$level > 0 ? "H$level " : "    "}]
+            set lbl [expr {$title eq "" ? [t br_analyse_intro] : $title}]
+            sentence-report-row $t "${indent}${lvl_str}${lbl}" [list $ns $nm $nl]
+        }
+        sentence-report-row $t "[t br_sentences_total]" $tot
+    }
+    $t configure -state disabled
+}
+
+proc sentence-do-highlight {w fpath} {
+    sentence-report-fill $w $fpath
+    if {![sentence-file-is-open $fpath]} { show-editor $fpath }
+    set t [primary-ed]
+    sentence-highlight $t $::cfg_sentence_short_max $::cfg_sentence_long_min
+    set ::gui_cmd_mode 0
+    ed-status
+    if {[winfo exists $w]} { raise $w }
+    focus -force $t
+}
+
+# Sentence-length tool: thresholds, per-chapter short/medium/long
+# percentages, and a temporary colour highlight of the three classes in the
+# editor. Not modal (no grab), so the text stays editable while it is open;
+# the highlight stays until "Clear highlight" (or until the file is reloaded).
+# Opened on the file being edited it highlights at once.
+proc sentence-dialog {fpath} {
+    if {![file exists $fpath] && ![sentence-file-is-open $fpath]} {
+        info-dialog "File not found: $fpath"
+        return
+    }
+    set ::sl_short_max $::cfg_sentence_short_max
+    set ::sl_long_min  $::cfg_sentence_long_min
+
+    set w .sldlg
+    catch {destroy $w}
+    toplevel $w
+    wm title $w [t br_sentences_title]
+    wm geometry $w 640x480
+    wm transient $w .
+
+    label $w.hdr -text "[file tail $fpath]" -font [list [lindex $::font 0] [lindex $::font 1] bold] \
+        -bg $::bg_bar -fg $::fg_bar -anchor w -padx 10 -pady 5
+
+    frame $w.thr -bg $::bg
+    label $w.thr.l1 -text [t br_sentences_short_max] -font $::font_sm -bg $::bg -fg $::fg -anchor w
+    spinbox $w.thr.s1 -from 1 -to 999 -width 4 -textvariable ::sl_short_max -font $::font_sm
+    label $w.thr.l2 -text [t br_sentences_long_min] -font $::font_sm -bg $::bg -fg $::fg -anchor w
+    spinbox $w.thr.s2 -from 2 -to 1000 -width 4 -textvariable ::sl_long_min -font $::font_sm
+    button $w.thr.go -text [t br_sentences_recompute] -font $::font_sm \
+        -command [list sentence-report-fill $w $fpath]
+    grid $w.thr.l1 -row 0 -column 0 -sticky w -padx 6 -pady 2
+    grid $w.thr.s1 -row 0 -column 1 -padx 4
+    grid $w.thr.l2 -row 1 -column 0 -sticky w -padx 6 -pady 2
+    grid $w.thr.s2 -row 1 -column 1 -padx 4
+    grid $w.thr.go -row 0 -column 2 -rowspan 2 -padx 10
+    foreach sb [list $w.thr.s1 $w.thr.s2] {
+        bind $sb <Return> [list sentence-report-fill $w $fpath]
+    }
+
+    lassign [sentence-colors] c1 c2 c3
+    frame $w.leg -bg $::bg
+    foreach {cls col} [list short $c1 medium $c2 long $c3] {
+        label $w.leg.$cls -font $::font_sm -bg $col -fg $::fg -padx 6 -pady 2
+        pack $w.leg.$cls -side left -padx 6
+    }
+
+    frame $w.f -bg $::bg
+    text $w.f.t -font $::font_sm -bg $::bg -fg $::fg -bd 0 -highlightthickness 0 \
+        -yscrollcommand [list $w.f.sb set] -wrap word -width 66 -height 16 \
+        -selectbackground $::bg_sel -selectforeground $::fg -cursor arrow -padx 10 -pady 6
+    scrollbar $w.f.sb -orient vertical -command [list $w.f.t yview]
+    $w.f.t tag configure heading_tag -foreground $::cfg_color_heading
+    $w.f.t tag configure dim_tag     -foreground $::fg_bar
+    $w.f.t tag configure sl_short    -background $c1
+    $w.f.t tag configure sl_medium   -background $c2
+    $w.f.t tag configure sl_long     -background $c3
+    pack $w.f.sb -side right -fill y
+    pack $w.f.t  -side left  -fill both -expand 1
+
+    frame $w.btns
+    button $w.btns.hl    -text [t br_sentences_highlight] -font $::font_sm \
+        -command [list sentence-do-highlight $w $fpath]
+    button $w.btns.clear -text [t br_sentences_clear] -font $::font_sm \
+        -command sentence-clear-highlight
+    button $w.btns.ok    -text "OK" -font $::font_sm -command [list destroy $w]
+    pack $w.btns.ok    -side right -padx 8 -pady 6
+    pack $w.btns.clear -side right -padx 4 -pady 6
+    pack $w.btns.hl    -side right -padx 4 -pady 6
+
+    pack $w.hdr  -fill x
+    pack $w.thr  -fill x -pady 4
+    pack $w.leg  -fill x -pady 2
+    pack $w.btns -side bottom -fill x
+    pack $w.f    -fill both -expand 1 -padx 2 -pady 2
+
+    bind $w <Escape> [list destroy $w]
+    update
+    # Opened on the file being edited: mark it right away (same as the web
+    # version); from the browser only the report is shown until "Highlight".
+    if {[sentence-file-is-open $fpath]} {
+        sentence-do-highlight $w $fpath
+    } else {
+        sentence-report-fill $w $fpath
+        if {[winfo exists $w.thr.s1]} { focus $w.thr.s1 }
+    }
 }
 
 # Current cursor line in the editor, if $fpath is the file currently open
@@ -4601,9 +5204,20 @@ proc synonyms-dialog {word} {
 }
 
 # Prompts for a word (typed manually, e.g. from the Structure Analysis
-# dialog) and opens synonyms-dialog for it.
+# dialog) and opens synonyms-dialog for it - unless a single word (no
+# whitespace) is already selected in the editor, in which case that word is
+# used directly and the prompt is skipped entirely. A multi-word selection
+# is left alone (falls back to prompting), same as its TUI counterpart
+# (tui-sel-single-word).
 proc synonyms-prompt {} {
-    set word [string trim [input-dialog [t br_synonyms_title] [t br_synonyms_prompt]]]
+    set word ""
+    catch {
+        set _sel [[active-ed] get sel.first sel.last]
+        if {$_sel ne "" && ![regexp {\s} $_sel]} { set word $_sel }
+    }
+    if {$word eq ""} {
+        set word [string trim [input-dialog [t br_synonyms_title] [t br_synonyms_prompt]]]
+    }
     if {$word ne ""} { synonyms-dialog $word }
 }
 
@@ -4923,7 +5537,7 @@ proc tui-word-occurrences {fpath rows cols} {
     }
 }
 
-proc tui-analyse-dialog {fpath rows cols {curline 0}} {
+proc tui-analyse-dialog {fpath rows cols {curline 0} {presel ""}} {
     set data [analyse-data $fpath]
     if {$data eq {}} return
     lassign $data total nsec sdata
@@ -4987,8 +5601,11 @@ proc tui-analyse-dialog {fpath rows cols {curline 0}} {
             o       { tui-spellcheck-dialog $fpath $rows $cols
                       if {$::tui_rep_jump ne ""} { break }
                       puts -nonewline "\033\[2J\033\[H"; flush stdout }
-            y       { set _word [string trim [tui-prompt [t br_synonyms_prompt] $rows $cols]]
-                      puts -nonewline "\033\[2J\033\[H"; flush stdout
+            y       { set _word $presel
+                      if {$_word eq ""} {
+                          set _word [string trim [tui-prompt [t br_synonyms_prompt] $rows $cols]]
+                          puts -nonewline "\033\[2J\033\[H"; flush stdout
+                      }
                       if {$_word ne ""} {
                           tui-synonyms-dialog $_word $rows $cols
                           puts -nonewline "\033\[2J\033\[H"; flush stdout
@@ -6411,13 +7028,79 @@ proc profile-config-update-profile {w} {
     }
     set ::profile_config_blink_cursor $cur_bl
 
+    set cur_sl $::cfg_status_left
+    if {[dict exists $::cfg_profiles $profile status_left]} {
+        set cur_sl [dict get $::cfg_profiles $profile status_left]
+    }
+    $w.tab_display.statusbar_sec.fleft.entry delete 0 end
+    $w.tab_display.statusbar_sec.fleft.entry insert 0 $cur_sl
+
+    set cur_sc $::cfg_status_center
+    if {[dict exists $::cfg_profiles $profile status_center]} {
+        set cur_sc [dict get $::cfg_profiles $profile status_center]
+    }
+    $w.tab_display.statusbar_sec.fcenter.entry delete 0 end
+    $w.tab_display.statusbar_sec.fcenter.entry insert 0 $cur_sc
+
+    set cur_sr $::cfg_status_right
+    if {[dict exists $::cfg_profiles $profile status_right]} {
+        set cur_sr [dict get $::cfg_profiles $profile status_right]
+    }
+    $w.tab_display.statusbar_sec.fright.entry delete 0 end
+    $w.tab_display.statusbar_sec.fright.entry insert 0 $cur_sr
+
     set idx [lsearch -exact [lsort [font families]] $cur_font]
     $w.tab_fonts.fonts selection clear 0 end
     if {$idx >= 0} { $w.tab_fonts.fonts selection set $idx; $w.tab_fonts.fonts see $idx }
 }
 
+# Rebuild the four profile-name dropdowns (three sharing ::profile_config_profile
+# on the Profile/Fonts/Display tabs, one for ::profile_config_default_prof on
+# the Profile tab's Global Settings section) from the current set of profiles.
+# tk_optionMenu builds its menu once at creation time, so adding a key to
+# ::cfg_profiles at runtime (profile-config-new-profile) needs this to show up.
+proc profile-config-rebuild-profile-menus {w} {
+    set profiles [lsort [dict keys $::cfg_profiles]]
+    foreach {path var} [list \
+        $w.tab_profile.profile.fprof.om       ::profile_config_profile \
+        $w.tab_fonts.profile.fprof.om         ::profile_config_profile \
+        $w.tab_display.statusbar_sec.fprof.om ::profile_config_profile \
+        $w.tab_profile.global.fprof.om        ::profile_config_default_prof \
+    ] {
+        set menu [$path cget -menu]
+        $menu delete 0 end
+        foreach p $profiles {
+            $menu add radiobutton -label $p -variable $var -value $p
+        }
+    }
+}
+
+# "New..." button next to the profile selector (Profile tab). Profile names
+# become raw [name] INI section headers (ini-load matches them with \w+, see
+# src/config.tcl), so only letters/digits/underscore are accepted - anything
+# else would silently fail to parse as a section on the next launch and leak
+# its keys into whatever profile precedes it in the file.
+proc profile-config-new-profile {w} {
+    set name [string trim [input-dialog [t profile_config_new_profile_title] [t profile_config_new_profile_prompt]]]
+    if {$name eq ""} return
+    if {![regexp {^\w+$} $name]} {
+        info-dialog [t profile_config_new_profile_invalid]
+        return
+    }
+    if {[dict exists $::cfg_profiles $name]} {
+        info-dialog [format [t profile_config_new_profile_exists] $name]
+        return
+    }
+    # Empty profile dict: every per-profile field falls back to the current
+    # global value (same as any other key a profile hasn't set), so the new
+    # profile starts out as a plain copy of whatever is active right now.
+    dict set ::cfg_profiles $name {}
+    profile-config-rebuild-profile-menus $w
+    set ::profile_config_profile $name
+}
+
 proc config-tab-switch {w tab} {
-    pack forget $w.tab_profile $w.tab_fonts $w.tab_timer $w.tab_misc $w.tab_display $w.tab_schemes
+    pack forget $w.tab_profile $w.tab_fonts $w.tab_timer $w.tab_misc_wrap $w.tab_display $w.tab_schemes
     $w.tabs.profile configure -fg $::fg_bar -bg $::bg
     $w.tabs.fonts   configure -fg $::fg_bar -bg $::bg
     $w.tabs.timer   configure -fg $::fg_bar -bg $::bg
@@ -6440,7 +7123,7 @@ proc config-tab-switch {w tab} {
         pack $w.tab_timer -fill both -expand 1 -padx 8 -pady 8
         $w.tabs.timer configure -fg $::fg -bg $::bg_sel
     } else {
-        pack $w.tab_misc -fill both -expand 1 -padx 8 -pady 8
+        pack $w.tab_misc_wrap -fill both -expand 1 -padx 8 -pady 8
         $w.tabs.misc configure -fg $::fg -bg $::bg_sel
     }
 }
@@ -6495,10 +7178,55 @@ proc profile-config-dialog {} {
     frame $w.tab_profile -bg $::bg
     frame $w.tab_fonts -bg $::bg
     frame $w.tab_timer -bg $::bg
-    frame $w.tab_misc -bg $::bg
     frame $w.tab_display -bg $::bg
     frame $w.tab_schemes -bg $::bg
     pack $w.tab_profile -fill both -expand 1 -padx 8 -pady 8
+
+    # Misc tab: scrollable, unlike the other five - it has grown into the
+    # largest tab (autosave + a long behaviour_sec list) and the dialog's own
+    # height is fixed once at the bottom of this proc (via `wm geometry`,
+    # which disables Tk's automatic resize-to-fit-content for later tab
+    # switches) based on whichever tab is visible at that moment (Profile).
+    # Switching to Misc afterward doesn't resize the window, so once its
+    # content grew taller than the Profile tab's, the bottom rows were simply
+    # clipped below the window edge with no way to reach them. tab_misc_wrap
+    # (a canvas + scrollbar) is what config-tab-switch packs/forgets now;
+    # The content frame moves from $w.tab_misc to $w.tab_misc_wrap.canvas.tab_misc
+    # (every .tab_misc.* child path below was updated to match) - a canvas can
+    # only host a window item that is its own child or the child of one of its
+    # descendants, so the frame has to actually live under the canvas, not
+    # just be logically "inside" it.
+    frame $w.tab_misc_wrap -bg $::bg
+    canvas $w.tab_misc_wrap.canvas -bg $::bg -highlightthickness 0 \
+        -yscrollcommand [list $w.tab_misc_wrap.vsb set]
+    scrollbar $w.tab_misc_wrap.vsb -orient vertical -bg $::bg_bar \
+        -command [list $w.tab_misc_wrap.canvas yview]
+    pack $w.tab_misc_wrap.vsb -side right -fill y
+    pack $w.tab_misc_wrap.canvas -side left -fill both -expand 1
+    frame $w.tab_misc_wrap.canvas.tab_misc -bg $::bg
+    set misc_win [$w.tab_misc_wrap.canvas create window 0 0 -anchor nw -window $w.tab_misc_wrap.canvas.tab_misc]
+    # Escaped brackets so `bbox all`/the %-substitutions are re-evaluated by
+    # Tk at event-fire time, not baked in once as a fixed value right now
+    # (when the content isn't laid out yet) - a plain [list ...] here would
+    # evaluate its nested [... bbox all] immediately instead of deferring it.
+    bind $w.tab_misc_wrap.canvas.tab_misc <Configure> \
+        "$w.tab_misc_wrap.canvas configure -scrollregion \[$w.tab_misc_wrap.canvas bbox all\]"
+    bind $w.tab_misc_wrap.canvas <Configure> \
+        [list $w.tab_misc_wrap.canvas itemconfigure $misc_win -width %w]
+    bind $w.tab_misc_wrap.canvas <MouseWheel> \
+        "$w.tab_misc_wrap.canvas yview scroll \[expr {-1 * (%D / 120)}\] units"
+    bind $w.tab_misc_wrap.canvas <Button-4> "$w.tab_misc_wrap.canvas yview scroll -1 units"
+    bind $w.tab_misc_wrap.canvas <Button-5> "$w.tab_misc_wrap.canvas yview scroll  1 units"
+    # Requested height only - $w.tab_misc_wrap is packed with -fill both
+    # -expand 1 (in config-tab-switch), and the dialog's actual window size is
+    # fixed once, near the bottom of this proc, from whatever is packed at
+    # that moment (the Profile tab only - Misc's wrapper isn't packed yet).
+    # So in practice the canvas ends up exactly as tall as the Profile tab
+    # made the window, whatever that is, and never any taller: this -height
+    # is what it requests before that happens (matters if Misc is ever made
+    # the tab shown at dialog-open time), and screenheight-260 keeps it
+    # sane even then, on a small display, if the Profile tab ever shrinks.
+    $w.tab_misc_wrap.canvas configure -height [expr {min(420, [winfo screenheight $w] - 260)}]
 
     # --- Profile tab content ---
     # --- Global settings frame ---
@@ -6556,6 +7284,9 @@ proc profile-config-dialog {} {
     }
     pack $w.tab_profile.profile.fprof.lbl -side left -padx {0 8}
     pack $w.tab_profile.profile.fprof.om -side left -fill x -expand 1 -padx {8 0}
+    button $w.tab_profile.profile.fprof.new -text [t profile_config_new_profile] -font $::font_sm \
+        -bg $::bg_bar -fg $::fg_bar -command [list profile-config-new-profile $w]
+    pack $w.tab_profile.profile.fprof.new -side left -padx {8 0}
 
     # Margin width row
     frame $w.tab_profile.fmarginw -bg $::bg
@@ -6696,10 +7427,10 @@ proc profile-config-dialog {} {
     pack $w.tab_fonts.fsize -fill x -padx 12 -pady 4
     label $w.tab_fonts.fsize.lbl -text [t profile_config_size] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
     spinbox $w.tab_fonts.fsize.spin -from 6 -to 72 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg -command {
-        set font [.profile_config.tab_fonts.ffont.entry get]
-        set size [.profile_config.tab_fonts.fsize.spin get]
-        if {$font ne "" && $size ne ""} {
-            catch {.profile_config.tab_fonts.preview configure -font [list $font $size] -text "Sample Text - $font"}
+        set font_val [.profile_config.tab_fonts.ffont.entry get]
+        set size_val [.profile_config.tab_fonts.fsize.spin get]
+        if {$font_val ne "" && $size_val ne ""} {
+            catch {.profile_config.tab_fonts.preview configure -font [list $font_val $size_val] -text "Sample Text - $font_val"}
         }
     }
     pack $w.tab_fonts.fsize.lbl -side left
@@ -6711,26 +7442,26 @@ proc profile-config-dialog {} {
             set font_var [%W get [lindex $sel 0]]
             .profile_config.tab_fonts.ffont.entry delete 0 end
             .profile_config.tab_fonts.ffont.entry insert 0 $font_var
-            set size [.profile_config.tab_fonts.fsize.spin get]
-            if {$size ne ""} {
-                .profile_config.tab_fonts.preview configure -font [list $font_var $size] -text "Sample Text - $font_var"
+            set size_val [.profile_config.tab_fonts.fsize.spin get]
+            if {$size_val ne ""} {
+                .profile_config.tab_fonts.preview configure -font [list $font_var $size_val] -text "Sample Text - $font_var"
             }
         }
     }
 
     bind $w.tab_fonts.ffont.entry <KeyRelease> {
-        set font [.profile_config.tab_fonts.ffont.entry get]
-        set size [.profile_config.tab_fonts.fsize.spin get]
-        if {$font ne "" && $size ne ""} {
-            catch {.profile_config.tab_fonts.preview configure -font [list $font $size] -text "Sample Text - $font"}
+        set font_val [.profile_config.tab_fonts.ffont.entry get]
+        set size_val [.profile_config.tab_fonts.fsize.spin get]
+        if {$font_val ne "" && $size_val ne ""} {
+            catch {.profile_config.tab_fonts.preview configure -font [list $font_val $size_val] -text "Sample Text - $font_val"}
         }
     }
 
     bind $w.tab_fonts.fsize.spin <KeyRelease> {
-        set font [.profile_config.tab_fonts.ffont.entry get]
-        set size [.profile_config.tab_fonts.fsize.spin get]
-        if {$font ne "" && $size ne ""} {
-            catch {.profile_config.tab_fonts.preview configure -font [list $font $size] -text "Sample Text - $font"}
+        set font_val [.profile_config.tab_fonts.ffont.entry get]
+        set size_val [.profile_config.tab_fonts.fsize.spin get]
+        if {$font_val ne "" && $size_val ne ""} {
+            catch {.profile_config.tab_fonts.preview configure -font [list $font_val $size_val] -text "Sample Text - $font_val"}
         }
     }
 
@@ -6796,116 +7527,116 @@ proc profile-config-dialog {} {
     pack $w.tab_timer.timer_sec.show.check -side left -padx {8 2}
 
     # --- Misc tab content ---
-    frame $w.tab_misc.autosave_sec -relief ridge -borderwidth 2 -bg $::bg
-    pack $w.tab_misc.autosave_sec -fill x -padx 0 -pady 8
-    label $w.tab_misc.autosave_sec.title -text [t autosave_section] -font $::font_sm -fg $::fg_bar -bg $::bg
-    pack $w.tab_misc.autosave_sec.title -anchor w -padx 8 -pady {4 2}
+    frame $w.tab_misc_wrap.canvas.tab_misc.autosave_sec -relief ridge -borderwidth 2 -bg $::bg
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec -fill x -padx 0 -pady 8
+    label $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.title -text [t autosave_section] -font $::font_sm -fg $::fg_bar -bg $::bg
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.title -anchor w -padx 8 -pady {4 2}
 
-    frame $w.tab_misc.autosave_sec.enabled -bg $::bg
-    pack $w.tab_misc.autosave_sec.enabled -fill x -padx 12 -pady 4
-    label $w.tab_misc.autosave_sec.enabled.lbl -text [t autosave_enabled] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
-    checkbutton $w.tab_misc.autosave_sec.enabled.check -variable profile_config_autosave_enabled -font $::font_sm -bg $::bg -fg $::fg \
+    frame $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.enabled -bg $::bg
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.enabled -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.enabled.lbl -text [t autosave_enabled] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
+    checkbutton $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.enabled.check -variable profile_config_autosave_enabled -font $::font_sm -bg $::bg -fg $::fg \
         -selectcolor $::bg_sel -activebackground $::bg -activeforeground $::fg \
         -borderwidth 1 -relief raised -highlightthickness 1 -highlightbackground $::fg_bar
-    pack $w.tab_misc.autosave_sec.enabled.lbl -side left
-    pack $w.tab_misc.autosave_sec.enabled.check -side left -padx {8 2}
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.enabled.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.enabled.check -side left -padx {8 2}
 
-    frame $w.tab_misc.autosave_sec.interval -bg $::bg
-    pack $w.tab_misc.autosave_sec.interval -fill x -padx 12 -pady 4
-    label $w.tab_misc.autosave_sec.interval.lbl -text [t autosave_interval] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
-    spinbox $w.tab_misc.autosave_sec.interval.spin -from 1 -to 60 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
-    pack $w.tab_misc.autosave_sec.interval.lbl -side left
-    pack $w.tab_misc.autosave_sec.interval.spin -side left -padx {8 0}
+    frame $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval -bg $::bg
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval.lbl -text [t autosave_interval] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
+    spinbox $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval.spin -from 1 -to 60 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval.spin -side left -padx {8 0}
 
     set ::profile_config_autosave_enabled $::cfg_autosave_enabled
-    $w.tab_misc.autosave_sec.interval.spin set $::cfg_autosave_interval
+    $w.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval.spin set $::cfg_autosave_interval
 
     # --- Behaviour section ---
-    frame $w.tab_misc.behaviour_sec -relief ridge -borderwidth 2 -bg $::bg
-    pack $w.tab_misc.behaviour_sec -fill x -padx 0 -pady 8
-    label $w.tab_misc.behaviour_sec.title -text [t config_behaviour_section] -font $::font_sm -fg $::fg_bar -bg $::bg
-    pack $w.tab_misc.behaviour_sec.title -anchor w -padx 8 -pady {4 2}
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec -relief ridge -borderwidth 2 -bg $::bg
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec -fill x -padx 0 -pady 8
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.title -text [t config_behaviour_section] -font $::font_sm -fg $::fg_bar -bg $::bg
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.title -anchor w -padx 8 -pady {4 2}
 
     # docs_dir row (entry + browse button)
-    frame $w.tab_misc.behaviour_sec.fdocs -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.fdocs -fill x -padx 12 -pady 4
-    label $w.tab_misc.behaviour_sec.fdocs.lbl -text [t config_docs_dir] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    entry $w.tab_misc.behaviour_sec.fdocs.entry -width 32 -font $::font_sm -bg $::bg_bar -fg $::fg \
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.lbl -text [t config_docs_dir] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    entry $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.entry -width 32 -font $::font_sm -bg $::bg_bar -fg $::fg \
         -insertbackground $::fg -selectbackground $::bg_sel -selectforeground $::fg
-    button $w.tab_misc.behaviour_sec.fdocs.btn -text [t config_browse] -font $::font_sm \
+    button $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.btn -text [t config_browse] -font $::font_sm \
         -bg $::bg_bar -fg $::fg_bar -padx 4 \
         -command {
             set d [tk_chooseDirectory -initialdir [expr {$::cfg_docs_dir ne "" \
                 ? [tilde-expand $::cfg_docs_dir] : $::DOCS_DIR_DEFAULT}] \
                 -title "Documents folder" -parent .profile_config]
             if {$d ne ""} {
-                .profile_config.tab_misc.behaviour_sec.fdocs.entry delete 0 end
-                .profile_config.tab_misc.behaviour_sec.fdocs.entry insert 0 \
+                .profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.entry delete 0 end
+                .profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.entry insert 0 \
                     [string map [list $::HOME_DIR ~] $d]
             }
         }
-    pack $w.tab_misc.behaviour_sec.fdocs.lbl -side left
-    pack $w.tab_misc.behaviour_sec.fdocs.entry -side left -fill x -expand 1 -padx {4 4}
-    pack $w.tab_misc.behaviour_sec.fdocs.btn  -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.entry -side left -fill x -expand 1 -padx {4 4}
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.btn  -side left
 
     # browser file filter row (entry)
-    frame $w.tab_misc.behaviour_sec.ffilter -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.ffilter -fill x -padx 12 -pady 4
-    label $w.tab_misc.behaviour_sec.ffilter.lbl -text [t config_browser_filter] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    entry $w.tab_misc.behaviour_sec.ffilter.entry -width 32 -font $::font_sm -bg $::bg_bar -fg $::fg \
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter.lbl -text [t config_browser_filter] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    entry $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter.entry -width 32 -font $::font_sm -bg $::bg_bar -fg $::fg \
         -insertbackground $::fg -selectbackground $::bg_sel -selectforeground $::fg
-    pack $w.tab_misc.behaviour_sec.ffilter.lbl -side left
-    pack $w.tab_misc.behaviour_sec.ffilter.entry -side left -fill x -expand 1 -padx {4 4}
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter.entry -side left -fill x -expand 1 -padx {4 4}
 
     # show all files / bypass filter row (checkbox)
-    frame $w.tab_misc.behaviour_sec.fshowall -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.fshowall -fill x -padx 12 -pady 3
-    label $w.tab_misc.behaviour_sec.fshowall.lbl -text [t config_browser_show_all] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    checkbutton $w.tab_misc.behaviour_sec.fshowall.check -variable profile_config_browser_show_all \
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fshowall -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fshowall -fill x -padx 12 -pady 3
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fshowall.lbl -text [t config_browser_show_all] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    checkbutton $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fshowall.check -variable profile_config_browser_show_all \
         -font $::font_sm -bg $::bg -fg $::fg \
         -selectcolor $::bg_sel -activebackground $::bg -activeforeground $::fg \
         -borderwidth 1 -relief raised -highlightthickness 1 -highlightbackground $::fg_bar
-    pack $w.tab_misc.behaviour_sec.fshowall.lbl -side left
-    pack $w.tab_misc.behaviour_sec.fshowall.check -side left -padx {8 2}
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fshowall.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fshowall.check -side left -padx {8 2}
 
     # browse subfolders row (checkbox)
-    frame $w.tab_misc.behaviour_sec.fsubdirs -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.fsubdirs -fill x -padx 12 -pady 3
-    label $w.tab_misc.behaviour_sec.fsubdirs.lbl -text [t config_browser_subdirs] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    checkbutton $w.tab_misc.behaviour_sec.fsubdirs.check -variable profile_config_browser_subdirs \
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fsubdirs -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fsubdirs -fill x -padx 12 -pady 3
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fsubdirs.lbl -text [t config_browser_subdirs] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    checkbutton $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fsubdirs.check -variable profile_config_browser_subdirs \
         -font $::font_sm -bg $::bg -fg $::fg \
         -selectcolor $::bg_sel -activebackground $::bg -activeforeground $::fg \
         -borderwidth 1 -relief raised -highlightthickness 1 -highlightbackground $::fg_bar
-    pack $w.tab_misc.behaviour_sec.fsubdirs.lbl -side left
-    pack $w.tab_misc.behaviour_sec.fsubdirs.check -side left -padx {8 2}
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fsubdirs.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fsubdirs.check -side left -padx {8 2}
 
     # repetition scope row (spinbox)
-    frame $w.tab_misc.behaviour_sec.frpscope -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.frpscope -fill x -padx 12 -pady 4
-    label $w.tab_misc.behaviour_sec.frpscope.lbl -text [t config_repetition_scope] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    spinbox $w.tab_misc.behaviour_sec.frpscope.spin -from 10 -to 500 -increment 10 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
-    pack $w.tab_misc.behaviour_sec.frpscope.lbl -side left
-    pack $w.tab_misc.behaviour_sec.frpscope.spin -side left -padx {8 0}
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope.lbl -text [t config_repetition_scope] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    spinbox $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope.spin -from 10 -to 500 -increment 10 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope.spin -side left -padx {8 0}
 
     # hidden repetition min. word length row (spinbox)
-    frame $w.tab_misc.behaviour_sec.frpminlen -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.frpminlen -fill x -padx 12 -pady 4
-    label $w.tab_misc.behaviour_sec.frpminlen.lbl -text [t config_repetition_min_len] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    spinbox $w.tab_misc.behaviour_sec.frpminlen.spin -from 3 -to 12 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
-    pack $w.tab_misc.behaviour_sec.frpminlen.lbl -side left
-    pack $w.tab_misc.behaviour_sec.frpminlen.spin -side left -padx {8 0}
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen.lbl -text [t config_repetition_min_len] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    spinbox $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen.spin -from 3 -to 12 -width 5 -font $::font_sm -bg $::bg_bar -fg $::fg
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen.spin -side left -padx {8 0}
 
-    $w.tab_misc.behaviour_sec.frpscope.spin  set $::cfg_repetition_scope
-    $w.tab_misc.behaviour_sec.frpminlen.spin set $::cfg_repetition_min_len
+    $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope.spin  set $::cfg_repetition_scope
+    $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen.spin set $::cfg_repetition_min_len
 
     # spell-check dictionary language row (entry)
-    frame $w.tab_misc.behaviour_sec.fspelllang -bg $::bg
-    pack  $w.tab_misc.behaviour_sec.fspelllang -fill x -padx 12 -pady 4
-    label $w.tab_misc.behaviour_sec.fspelllang.lbl -text [t config_spell_lang] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-    entry $w.tab_misc.behaviour_sec.fspelllang.entry -width 12 -font $::font_sm -bg $::bg_bar -fg $::fg \
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang -fill x -padx 12 -pady 4
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang.lbl -text [t config_spell_lang] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    entry $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang.entry -width 12 -font $::font_sm -bg $::bg_bar -fg $::fg \
         -insertbackground $::fg -selectbackground $::bg_sel -selectforeground $::fg
-    pack $w.tab_misc.behaviour_sec.fspelllang.lbl -side left
-    pack $w.tab_misc.behaviour_sec.fspelllang.entry -side left -padx {4 4}
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang.entry -side left -padx {4 4}
 
     # Boolean behaviour options
     foreach {fname key var} {
@@ -6920,21 +7651,33 @@ proc profile-config-dialog {} {
         fcrestore config_cursor_restore       profile_config_cursor_restore
         ftocpin   config_toc_pinned           profile_config_toc_pinned
     } {
-        frame $w.tab_misc.behaviour_sec.$fname -bg $::bg
-        pack  $w.tab_misc.behaviour_sec.$fname -fill x -padx 12 -pady 3
-        label $w.tab_misc.behaviour_sec.$fname.lbl -text [t $key] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
-        checkbutton $w.tab_misc.behaviour_sec.$fname.check -variable $var \
+        frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.$fname -bg $::bg
+        pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.$fname -fill x -padx 12 -pady 3
+        label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.$fname.lbl -text [t $key] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+        checkbutton $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.$fname.check -variable $var \
             -font $::font_sm -bg $::bg -fg $::fg \
             -selectcolor $::bg_sel -activebackground $::bg -activeforeground $::fg \
             -borderwidth 1 -relief raised -highlightthickness 1 -highlightbackground $::fg_bar
-        pack $w.tab_misc.behaviour_sec.$fname.lbl -side left
-        pack $w.tab_misc.behaviour_sec.$fname.check -side left -padx {8 2}
+        pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.$fname.lbl -side left
+        pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.$fname.check -side left -padx {8 2}
     }
 
+    # Cursor/daily-stats key mode ("path"/"name", see state-key in state.tcl) - a plain
+    # internal token, not a translated label (unlike timer_type's tk_optionMenu, which
+    # stores the translated string itself - a locale-coupling quirk not worth repeating
+    # here; mirrors profile_config_language's untranslated-token pattern instead).
+    frame $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode -bg $::bg
+    pack  $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode -fill x -padx 12 -pady 3
+    label $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode.lbl -text [t config_cursor_key_mode] -font $::font_sm -width 48 -anchor w -bg $::bg -fg $::fg
+    tk_optionMenu $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode.om ::profile_config_cursor_key_mode path name
+    $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode.om configure -bg $::bg_bar -fg $::fg_bar -activebackground $::bg_sel -activeforeground $::fg -borderwidth 1 -highlightthickness 0
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode.lbl -side left
+    pack $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fcursorkeymode.om -side left -padx {8 2}
+
     # Load behaviour values
-    $w.tab_misc.behaviour_sec.fdocs.entry insert 0 $::cfg_docs_dir
-    $w.tab_misc.behaviour_sec.ffilter.entry insert 0 $::cfg_browser_filter
-    $w.tab_misc.behaviour_sec.fspelllang.entry insert 0 $::cfg_spell_lang
+    $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.entry insert 0 $::cfg_docs_dir
+    $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter.entry insert 0 $::cfg_browser_filter
+    $w.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang.entry insert 0 $::cfg_spell_lang
     set ::profile_config_browser_show_all $::cfg_browser_show_all
     set ::profile_config_browser_subdirs  $::cfg_browser_subdirs
     set ::profile_config_bar_show       $::cfg_bar_show
@@ -6946,6 +7689,7 @@ proc profile-config-dialog {} {
     set ::profile_config_hemingway      $::cfg_hemingway_mode
     set ::profile_config_split_shrink   $::cfg_split_shrink_margin
     set ::profile_config_cursor_restore $::cfg_cursor_restore
+    set ::profile_config_cursor_key_mode $::cfg_cursor_key_mode
     set ::profile_config_toc_pinned     $::cfg_toc_pinned
 
     # --- Display tab content ---
@@ -6953,6 +7697,17 @@ proc profile-config-dialog {} {
     pack $w.tab_display.statusbar_sec -fill x -padx 0 -pady 8
     label $w.tab_display.statusbar_sec.title -text [t config_statusbar_section] -font $::font_sm -fg $::fg_bar -bg $::bg
     pack $w.tab_display.statusbar_sec.title -anchor w -padx 8 -pady {4 2}
+
+    # Per-profile, like the Profile/Fonts tabs: shares ::profile_config_profile,
+    # so switching the selector on any of those tabs also refreshes these
+    # fields (via profile-config-update-profile).
+    frame $w.tab_display.statusbar_sec.fprof -bg $::bg
+    pack $w.tab_display.statusbar_sec.fprof -fill x -padx 12 -pady {0 6}
+    label $w.tab_display.statusbar_sec.fprof.lbl -text [t profile_config_edit_profile] -font $::font_sm -width 20 -anchor w -bg $::bg -fg $::fg
+    tk_optionMenu $w.tab_display.statusbar_sec.fprof.om ::profile_config_profile {*}$profiles
+    $w.tab_display.statusbar_sec.fprof.om configure -bg $::bg_bar -fg $::fg_bar -activebackground $::bg_sel -activeforeground $::fg -borderwidth 1 -highlightthickness 0
+    pack $w.tab_display.statusbar_sec.fprof.lbl -side left -padx {0 8}
+    pack $w.tab_display.statusbar_sec.fprof.om -side left -fill x -expand 1 -padx {8 0}
 
     foreach {zone key} {left config_statusbar_left center config_statusbar_center right config_statusbar_right} {
         frame $w.tab_display.statusbar_sec.f$zone -bg $::bg
@@ -7013,10 +7768,8 @@ proc profile-config-dialog {} {
     pack $w.tab_display.markup_sec.fmdh.lbl -side left
     pack $w.tab_display.markup_sec.fmdh.check -side left -padx {8 2}
 
-    # Load display values
-    $w.tab_display.statusbar_sec.fleft.entry insert 0 $::cfg_status_left
-    $w.tab_display.statusbar_sec.fcenter.entry insert 0 $::cfg_status_center
-    $w.tab_display.statusbar_sec.fright.entry insert 0 $::cfg_status_right
+    # Load display values (status bar zones are per-profile - populated by
+    # profile-config-update-profile below, not here)
     $w.tab_display.editor_sec.fhm.entry insert 0 $::cfg_heading_marker
     $w.tab_display.markup_sec.fcm.entry  insert 0 [marker-val $::cfg_comment_marker]
     $w.tab_display.markup_sec.fbm.entry  insert 0 [marker-val $::cfg_bold_marker]
@@ -7114,8 +7867,18 @@ proc profile-config-dialog {} {
         -bg $::bg_bar -fg $::fg_bar -width 12 \
         -command {
             set profile $::profile_config_profile
-            set font [.profile_config.tab_fonts.ffont.entry get]
-            set size [.profile_config.tab_fonts.fsize.spin get]
+            # Named font_val/size_val, not font/size: this whole -command
+            # script runs via uplevel #0 (how Tk invokes button commands and
+            # bindings), so an unqualified "set font ..." here would silently
+            # clobber the real global ::font (the active editor font spec
+            # read by br-refresh and everywhere else) instead of creating a
+            # local - exactly what happened before this rename, corrupting
+            # ::font to a bare family name with no size whenever Apply ran
+            # while editing a profile other than the currently active one
+            # (is_current_profile false, so the later "set ::font $f" fixup
+            # a few lines down never got a chance to run).
+            set font_val [.profile_config.tab_fonts.ffont.entry get]
+            set size_val [.profile_config.tab_fonts.fsize.spin get]
             set mw [.profile_config.tab_profile.fmarginw.spin get]
             set mh [.profile_config.tab_profile.fmarginh.spin get]
             set limit_width_en  $::profile_config_limit_width
@@ -7136,14 +7899,14 @@ proc profile-config-dialog {} {
             set timer_typ $::profile_config_timer_type
             set chrono_shw $::profile_config_chrono_show
             set autosave_en  $::profile_config_autosave_enabled
-            set autosave_int [.profile_config.tab_misc.autosave_sec.interval.spin get]
-            set docs_dir    [.profile_config.tab_misc.behaviour_sec.fdocs.entry get]
-            set browser_filter [.profile_config.tab_misc.behaviour_sec.ffilter.entry get]
+            set autosave_int [.profile_config.tab_misc_wrap.canvas.tab_misc.autosave_sec.interval.spin get]
+            set docs_dir    [.profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fdocs.entry get]
+            set browser_filter [.profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.ffilter.entry get]
             set browser_show_all $::profile_config_browser_show_all
             set browser_subdirs  $::profile_config_browser_subdirs
-            set repetition_scope   [.profile_config.tab_misc.behaviour_sec.frpscope.spin get]
-            set repetition_min_len [.profile_config.tab_misc.behaviour_sec.frpminlen.spin get]
-            set spell_lang  [.profile_config.tab_misc.behaviour_sec.fspelllang.entry get]
+            set repetition_scope   [.profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpscope.spin get]
+            set repetition_min_len [.profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.frpminlen.spin get]
+            set spell_lang  [.profile_config.tab_misc_wrap.canvas.tab_misc.behaviour_sec.fspelllang.entry get]
             set spell_highlight    $::profile_config_spell_highlight
             set repetition_hidden  $::profile_config_repetition_hidden
             set ignore_comments    $::profile_config_analysis_ignore_comments
@@ -7153,6 +7916,7 @@ proc profile-config-dialog {} {
             set hemingway   $::profile_config_hemingway
             set split_shrink $::profile_config_split_shrink
             set cursor_restore $::profile_config_cursor_restore
+            set cursor_key_mode $::profile_config_cursor_key_mode
             set toc_pinned $::profile_config_toc_pinned
             set status_l  [.profile_config.tab_display.statusbar_sec.fleft.entry get]
             set status_c  [.profile_config.tab_display.statusbar_sec.fcenter.entry get]
@@ -7165,10 +7929,10 @@ proc profile-config-dialog {} {
             set strike_m  [.profile_config.tab_display.markup_sec.fsm.entry get]
             set md_heads  $::profile_config_markdown_support
 
-            if {$font eq "" || $size eq "" || $mw eq "" || $mh eq "" || $limit_width_val eq ""} return
+            if {$font_val eq "" || $size_val eq "" || $mw eq "" || $mh eq "" || $limit_width_val eq ""} return
 
-            dict set ::cfg_profiles $profile font_family $font
-            dict set ::cfg_profiles $profile font_size $size
+            dict set ::cfg_profiles $profile font_family $font_val
+            dict set ::cfg_profiles $profile font_size $size_val
             dict set ::cfg_profiles $profile margin_width $mw
             dict set ::cfg_profiles $profile margin_height $mh
             dict set ::cfg_profiles $profile limit_width_enabled $limit_width_en
@@ -7200,6 +7964,19 @@ proc profile-config-dialog {} {
             if {$profile eq $def_prof} { set ::cfg_line_numbers $line_numbers }
             dict set ::cfg_profiles $profile block_cursor_gui $block_cursor
             dict set ::cfg_profiles $profile blink_cursor $blink_cursor
+            dict set ::cfg_profiles $profile status_left   $status_l
+            dict set ::cfg_profiles $profile status_center $status_c
+            dict set ::cfg_profiles $profile status_right  $status_r
+            # Same staleness gap as limit_width_enabled/line_numbers above:
+            # the TUI has no profile concept and reads the plain top-level
+            # status_left/center/right keys ini-save writes below, so the
+            # freshly-typed value only reaches it if this profile is about to
+            # become the default one.
+            if {$profile eq $def_prof} {
+                set ::cfg_status_left   $status_l
+                set ::cfg_status_center $status_c
+                set ::cfg_status_right  $status_r
+            }
 
             set is_current_profile [expr {$profile eq $::cfg_profile}]
 
@@ -7235,6 +8012,7 @@ proc profile-config-dialog {} {
             set ::cfg_hemingway_mode    $hemingway
             set ::cfg_split_shrink_margin $split_shrink
             set ::cfg_cursor_restore    $cursor_restore
+            set ::cfg_cursor_key_mode   $cursor_key_mode
             set ::cfg_toc_pinned        $toc_pinned
             if {$heading_m ne ""} { set ::cfg_heading_marker $heading_m }
             set ::cfg_comment_marker        [marker-val $comment_m]
@@ -7243,9 +8021,6 @@ proc profile-config-dialog {} {
             set ::cfg_underline_marker      [marker-val $under_m]
             set ::cfg_strikethrough_marker  [marker-val $strike_m]
             set ::cfg_markdown_support     $md_heads
-            set ::cfg_status_left   $status_l
-            set ::cfg_status_center $status_c
-            set ::cfg_status_right  $status_r
 
             ini-save
 
@@ -7260,6 +8035,7 @@ proc profile-config-dialog {} {
 
             if {$is_current_profile} {
                 profile-apply $profile
+                if {[winfo exists .ed.t]} { gui-status-update }
                 set f [list $::cfg_font_family $::cfg_font_size]
                 set ::font $f
                 catch {.br.mid.lst configure -font $f}
@@ -8290,12 +9066,13 @@ proc file-stats-dialog {fpath} {
     if {[llength $e]} {
         lassign $e _ dir name
         set path [file join $dir $name]
+        set key [state-key $path]
         if {!$::state_cache_valid} { state-load }
-        if {![dict exists $::daily_data $path] || [dict size [dict get $::daily_data $path]] == 0} {
+        if {![dict exists $::daily_data $key] || [dict size [dict get $::daily_data $key]] == 0} {
             info-dialog "No statistics available for this file"
             return
         }
-        set fdata [dict get $::daily_data $path]
+        set fdata [dict get $::daily_data $key]
         set msg "Daily writing stats for: [string map [list $::HOME_DIR ~] $path]\n\n"
         append msg "Date          Words\n"
         append msg "----          -----\n"
@@ -8456,11 +9233,12 @@ proc br-stats {{path ""}} {
         set path [file join [lindex $e 1] [lindex $e 2]]
     }
     if {!$::state_cache_valid} { state-load }
-    if {![dict exists $::daily_data $path] || [dict size [dict get $::daily_data $path]] == 0} {
+    set key [state-key $path]
+    if {![dict exists $::daily_data $key] || [dict size [dict get $::daily_data $key]] == 0} {
         info-dialog [t br_stats_no_data]
         return
     }
-    set fdata [dict get $::daily_data $path]
+    set fdata [dict get $::daily_data $key]
     set nrows [dict size $fdata]
 
     set total_words 0
@@ -8849,6 +9627,23 @@ proc gui-status-state {} {
     } else {
         set timer_display [expr {$::cfg_timer_type eq "stopwatch" ? 0 : $::cfg_timer_duration * 60}]
     }
+    if {[status-zone-of cursor_percent] ne "" || [status-zone-of cursor_chars] ne "" \
+            || [status-zone-of cursor_words] ne ""} {
+        set _ckey "$t $::ws_n $::filename"
+        if {[cstat-due $_ckey]} {
+            set _t0 [cstat-now]
+            set _text_before [$t get 1.0 insert]
+            set cursor_cc [string length $_text_before]
+            set cursor_wc [regexp -all {\S+} $_text_before]
+            cstat-store $_ckey $_t0 $cursor_cc $cursor_wc
+        } else {
+            lassign $::cstat_val cursor_cc cursor_wc
+            cstat-schedule
+        }
+        set cursor_pct [expr {$::gui_wc > 0 ? round($cursor_wc * 100.0 / $::gui_wc) : 0}]
+    } else {
+        set cursor_cc 0; set cursor_wc 0; set cursor_pct 0
+    }
     if {$::split_ws2_mode && $t eq ".ed.pw.r.t"} {
         if {$::ws_n == 1} {
             set fn [expr {$::ws2_scratchpad ? "** scratchpad **" : \
@@ -8864,6 +9659,7 @@ proc gui-status-state {} {
         set _r_ws [expr {$::ws_n == 1 ? 2 : 1}]
         return [dict create fn $fn dirty $_r_dirty sel 0 ln $ln total $total \
                     col [expr {$col+1}] words $::gui_wc chars $::gui_cc \
+                    cursor_pct $cursor_pct cursor_cc $cursor_cc cursor_wc $cursor_wc \
                     clock $clk timer $timer_display ws $_r_ws]
     }
     set fn [expr {$::scratchpad ? "** scratchpad **" : \
@@ -8872,6 +9668,7 @@ proc gui-status-state {} {
     set total [expr {[lindex [split [$t index end] .] 0] - 1}]
     return [dict create fn $fn dirty $::dirty sel 0 ln $ln total $total \
                 col [expr {$col+1}] words $::gui_wc chars $::gui_cc \
+                cursor_pct $cursor_pct cursor_cc $cursor_cc cursor_wc $cursor_wc \
                 clock $clk timer $timer_display ws $::ws_n readonly $::file_readonly]
 }
 
@@ -8946,7 +9743,8 @@ proc wc-flush {} {
 }
 
 proc ed-status {} {
-    if {[status-zone-of words] ne "" || [status-zone-of chars] ne "" || [status-zone-of goal] ne ""} {
+    if {[status-zone-of words] ne "" || [status-zone-of chars] ne "" || [status-zone-of goal] ne "" \
+            || [status-zone-of cursor_percent] ne ""} {
         if {$::wc_after_id ne ""} { after cancel $::wc_after_id }
         set ::wc_after_id [after 400 wc-flush]
     }
@@ -9306,7 +10104,8 @@ proc load-file {path} {
     .ed.t see insert
     catch { .ed.pw.l.t mark set insert ${cy}.${cx}; .ed.pw.l.t see insert }
     ed-status
-    if {[status-zone-of words] ne "" || [status-zone-of chars] ne "" || [status-zone-of goal] ne ""} { wc-flush }
+    if {[status-zone-of words] ne "" || [status-zone-of chars] ne "" || [status-zone-of goal] ne "" \
+            || [status-zone-of cursor_percent] ne ""} { wc-flush }
     ln-update
 }
 
@@ -10364,24 +11163,29 @@ proc bind-cmd-mode {w} {
     bind $w <$::cfg_key_cmd_mode>  { gui-handle-esc; break }
     bind $w <$::cfg_key_copy>      { tk_textCopy %W; break }
     bind $w <$::cfg_key_cut>       { tk_textCut  %W; break }
-    bind $w <p>     { if {![gui-handle-keypress p]} { %W insert insert p; ed-status }; break }
-    bind $w <P>     { if {![gui-handle-keypress P]} { %W insert insert P; ed-status }; break }
-    bind $w <t>     { if {![gui-handle-keypress t]} { %W insert insert t; ed-status }; break }
-    bind $w <T>     { if {![gui-handle-keypress T]} { %W insert insert T; ed-status }; break }
-    bind $w <c>     { if {![gui-handle-keypress c]} { %W insert insert c; ed-status }; break }
-    bind $w <C>     { if {![gui-handle-keypress C]} { %W insert insert C; ed-status }; break }
-    bind $w <b>     { if {![gui-handle-keypress b]} { %W insert insert b; ed-status }; break }
-    bind $w <B>     { if {![gui-handle-keypress B]} { %W insert insert B; ed-status }; break }
-    bind $w <q>     { if {![gui-handle-keypress q]} { %W insert insert q; ed-status }; break }
-    bind $w <Q>     { if {![gui-handle-keypress Q]} { %W insert insert Q; ed-status }; break }
-    bind $w <s>     { if {![gui-handle-keypress s]} { %W insert insert s; ed-status }; break }
-    bind $w <S>     { if {![gui-handle-keypress S]} { %W insert insert S; ed-status }; break }
-    bind $w <w>     { if {![gui-handle-keypress w]} { %W insert insert w; ed-status }; break }
-    bind $w <W>     { if {![gui-handle-keypress W]} { %W insert insert W; ed-status }; break }
-    bind $w <a>     { if {![gui-handle-keypress a]} { %W insert insert a; ed-status }; break }
-    bind $w <A>     { if {![gui-handle-keypress A]} { %W insert insert A; ed-status }; break }
-    bind $w <y>     { if {![gui-handle-keypress y]} { %W insert insert y; ed-status }; break }
-    bind $w <Y>     { if {![gui-handle-keypress Y]} { %W insert insert Y; ed-status }; break }
+    # ::tk::TextInsert (not a raw "insert insert") so a selection under the
+    # cursor is deleted first, exactly like Tk's own default <KeyPress>
+    # binding - these per-letter bindings pre-empt that default binding
+    # (see bind specificity note above <Any-KeyPress>), so outside cmd-mode
+    # they must replicate its selection-replace behavior themselves.
+    bind $w <p>     { if {![gui-handle-keypress p]} { ::tk::TextInsert %W p; ed-status }; break }
+    bind $w <P>     { if {![gui-handle-keypress P]} { ::tk::TextInsert %W P; ed-status }; break }
+    bind $w <t>     { if {![gui-handle-keypress t]} { ::tk::TextInsert %W t; ed-status }; break }
+    bind $w <T>     { if {![gui-handle-keypress T]} { ::tk::TextInsert %W T; ed-status }; break }
+    bind $w <c>     { if {![gui-handle-keypress c]} { ::tk::TextInsert %W c; ed-status }; break }
+    bind $w <C>     { if {![gui-handle-keypress C]} { ::tk::TextInsert %W C; ed-status }; break }
+    bind $w <b>     { if {![gui-handle-keypress b]} { ::tk::TextInsert %W b; ed-status }; break }
+    bind $w <B>     { if {![gui-handle-keypress B]} { ::tk::TextInsert %W B; ed-status }; break }
+    bind $w <q>     { if {![gui-handle-keypress q]} { ::tk::TextInsert %W q; ed-status }; break }
+    bind $w <Q>     { if {![gui-handle-keypress Q]} { ::tk::TextInsert %W Q; ed-status }; break }
+    bind $w <s>     { if {![gui-handle-keypress s]} { ::tk::TextInsert %W s; ed-status }; break }
+    bind $w <S>     { if {![gui-handle-keypress S]} { ::tk::TextInsert %W S; ed-status }; break }
+    bind $w <w>     { if {![gui-handle-keypress w]} { ::tk::TextInsert %W w; ed-status }; break }
+    bind $w <W>     { if {![gui-handle-keypress W]} { ::tk::TextInsert %W W; ed-status }; break }
+    bind $w <a>     { if {![gui-handle-keypress a]} { ::tk::TextInsert %W a; ed-status }; break }
+    bind $w <A>     { if {![gui-handle-keypress A]} { ::tk::TextInsert %W A; ed-status }; break }
+    bind $w <y>     { if {![gui-handle-keypress y]} { ::tk::TextInsert %W y; ed-status }; break }
+    bind $w <Y>     { if {![gui-handle-keypress Y]} { ::tk::TextInsert %W Y; ed-status }; break }
     bind $w <Alt-t> { if {!$::gui_cmd_mode} { if {$::timer_active} { timer-pause } else { timer-start }; ed-status }; break }
     bind $w <Any-KeyPress> { if {$::gui_cmd_mode} { set k %K; if {$k ne "Escape"} break } }
 }
@@ -10585,14 +11389,18 @@ proc help-dialog {} {
         set chars [string length $txt]
         set wc_nc [words-no-comments $txt]
         set today_wc [daily-today $wc]
-        set file_entries [list "Words" $wc "Words (no comments)" $wc_nc "Chars" $chars]
+        set text_before_cursor [.ed.t get 1.0 insert]
+        set wc_before [llength [regexp -all -inline {\S+} $text_before_cursor]]
+        set cc_before [string length $text_before_cursor]
+        set cursor_pct [format "%.2f" [expr {$wc > 0 ? $wc_before * 100.0 / $wc : 0}]]
+        set file_entries [list "Words" $wc "Words (no comments)" $wc_nc "Chars" $chars "Cursor position" "$cc_before (${cursor_pct}%)"]
         if {$::cfg_word_goal > 0} {
             lappend file_entries "Today" "+$today_wc / $::cfg_word_goal"
         } else {
             lappend file_entries "Today" "+$today_wc"
         }
         lappend sections [t help_file_info] $file_entries
-        incr height 6
+        incr height 7
     }
     lappend sections \
         [t help_editor_sect] [list \
@@ -10945,6 +11753,15 @@ proc show-editor {path} {
 
 set ::tui_stty ""
 
+# Mouse event detail (set by tui-getch, consumed by callers) - press/drag/
+# release/wheelup/wheeldown, 0-based row/col. Mirrors the ::tui_rep_jump /
+# ::tui_open_pick pattern used elsewhere for out-of-band data on a token
+# return: tui-getch returns the literal string MOUSE, callers read these.
+set ::tui_mouse_type ""
+set ::tui_mouse_btn  0
+set ::tui_mouse_row  0
+set ::tui_mouse_col  0
+
 proc tui-reverse-video {on} {
     puts -nonewline [expr {$on ? "\033\[?5h" : "\033\[?5l"}]
     flush stdout
@@ -10962,12 +11779,18 @@ proc tui-init {} {
     puts -nonewline "\033\[${_cq} q"
     unset _cq
     tui-reverse-video [expr {!$::cfg_dark_mode}]
+    # Mode 1002 (button-event tracking): press/release plus motion only while
+    # a button is held - enough for click-drag selection without flooding
+    # events on plain mouse movement (mode 1003 would). SGR (1006) encoding
+    # for coordinates beyond the 223-column/row limit of the legacy encoding.
+    if {$::cfg_tui_mouse} { puts -nonewline "\033\[?1002h\033\[?1006h" }
 }
 
 proc tui-cleanup {} {
     # plain \033[0m (not tui-base-attr) so the final clear erases using the
     # terminal's OWN default colors, not a custom tui_color_fg/bg left active -
     # otherwise a forced background would still tint the shell after quitting.
+    if {$::cfg_tui_mouse} { puts -nonewline "\033\[?1006l\033\[?1002l" }
     puts -nonewline "\033\[0m\033\[0 q\033\[?5l\033\[?2004l\033\[?25h\033\[2J\033\[H"
     flush stdout
     if {$::tui_stty ne ""} { catch {exec stty $::tui_stty <@stdin}
@@ -11224,7 +12047,7 @@ proc tui-help {row text cols {zone left}} {
     tui-attr off
 }
 
-proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1} {wc_nc -1}} {
+proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1} {wc_nc -1} {cursor_pct -1} {cc_before -1}} {
     set lbl_save   $::cfg_lbl_save;   set lbl_close  $::cfg_lbl_close
     set lbl_undo   $::cfg_lbl_undo;   set lbl_selall $::cfg_lbl_sel_all
     set lbl_sticky $::cfg_lbl_sticky; set lbl_copy   $::cfg_lbl_copy
@@ -11264,6 +12087,9 @@ proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1} {wc_nc -1}} {
             [list [format "  [t help_words_chars]" $wc $cc] 0]
         if {$wc_nc >= 0} {
             lappend lines [list [format "  [t help_words_no_comments]" $wc_nc] 0]
+        }
+        if {$cursor_pct >= 0} {
+            lappend lines [list [format "  [t help_cursor_pct]" $cc_before $cursor_pct] 0]
         }
         lappend lines \
             [list "  [t br_stats_today]: +${_today_wc}${_goal_str}" 0] \
@@ -11396,6 +12222,23 @@ proc tui-getch {{timeout -1}} {
             }
             return "PASTE:$pasted"
         }
+        # SGR mouse report: ESC [ < Cb ; Cx ; Cy (M|m) - Cb bit 32 (0x20) set
+        # marks a drag (motion while a button is held, mode 1002); bits 64/65
+        # in the low 2 bits together with the 64 flag mark the wheel; M/m
+        # marks press/release. Coordinates are 1-based - convert to 0-based.
+        if {[regexp {^\[<(\d+);(\d+);(\d+)([Mm])$} $seq -> cb cx_ cy_ pr]} {
+            set ::tui_mouse_col [expr {$cx_ - 1}]
+            set ::tui_mouse_row [expr {$cy_ - 1}]
+            set ::tui_mouse_btn [expr {$cb & 3}]
+            if {$cb & 64} {
+                set ::tui_mouse_type [expr {($cb & 1) ? "wheeldown" : "wheelup"}]
+            } elseif {$cb & 32} {
+                set ::tui_mouse_type "drag"
+            } else {
+                set ::tui_mouse_type [expr {$pr eq "M" ? "press" : "release"}]
+            }
+            return MOUSE
+        }
         switch -exact -- "\x1b$seq" {
             "\x1b\[A"     { return UP    }  "\x1b\[B"     { return DOWN  }
             "\x1b\[C"     { return RIGHT }  "\x1b\[D"     { return LEFT  }
@@ -11421,6 +12264,10 @@ proc tui-getch {{timeout -1}} {
             "\x1b\[1;2B"  { return SHIFT-DOWN  }
             "\x1b\[1;2C"  { return SHIFT-RIGHT }
             "\x1b\[1;2D"  { return SHIFT-LEFT  }
+            "\x1b\[1;2H"  { return SHIFT-HOME  }
+            "\x1b\[1;2F"  { return SHIFT-END   }
+            "\x1b\[7;2~"  { return SHIFT-HOME  }
+            "\x1b\[8;2~"  { return SHIFT-END   }
             "\x1b\[a"     { return SHIFT-UP    }
             "\x1b\[b"     { return SHIFT-DOWN  }
             "\x1b\[c"     { return SHIFT-RIGHT }
@@ -11542,6 +12389,19 @@ proc tui-patch-vrows {dl} {
     return 1
 }
 
+# Raw column (within $rl) of a click at expanded display column $dcol inside
+# visual segment [$scol,$ecol) - the reverse of the raw->expanded mapping the
+# draw loop uses for selection highlighting (tabs expand to 4 display cells).
+proc tui-mouse-hit-col {rl scol ecol dcol} {
+    set vcol 0
+    for {set i $scol} {$i < $ecol} {incr i} {
+        set w [expr {[string index $rl $i] eq "\t" ? 4 : 1}]
+        if {$vcol + $w > $dcol} { return $i }
+        incr vcol $w
+    }
+    return $ecol
+}
+
 proc tui-l2v {vrows cy cx} {
     set n [llength $vrows]
     if {$n == 0} { return {0 0} }
@@ -11598,6 +12458,7 @@ proc tui-prompt {label rows cols} {
             ESC       { set ::tui_escaped 1; return "" }
             ENTER     { return $buf }
             BACKSPACE { set buf [string range $buf 0 end-1] }
+            MOUSE     { }
             default   { if {[string length $k] == 1 || [string length $k] > 1} { append buf $k } }
         }
     }
@@ -11715,6 +12576,17 @@ proc tui-sel-text {lines anchor cy cx} {
     return [join $out "\n"]
 }
 
+# The selected text if it is exactly one word (no whitespace, single line),
+# else "" - used to pre-fill the synonym search when a single word is
+# selected; a multi-word selection deliberately falls back to prompting
+# (see the synonyms 'y' case in tui-analyse-dialog).
+proc tui-sel-single-word {lines sel_anchor cy cx} {
+    if {$sel_anchor eq ""} { return "" }
+    set txt [tui-sel-text $lines $sel_anchor $cy $cx]
+    if {$txt eq "" || [regexp {\s} $txt]} { return "" }
+    return $txt
+}
+
 proc tui-sel-delete {lines anchor cy cx} {
     set r [tui-sel-range $anchor $cy $cx]
     if {$r eq {}} { return [list $lines $cy $cx] }
@@ -11765,6 +12637,45 @@ proc tui-compute-wc {} {
         incr cc_cached [string length $l]
     }
     set wc_dirty 0
+}
+
+# Raw text from the start of the document up to (cy,cx), shared by
+# tui-words-before-cursor and the help dialog's chars-before-cursor stat.
+proc tui-text-before-cursor {lines cy cx} {
+    set text ""
+    if {$cy > 1} { append text [join [lrange $lines 0 [expr {$cy-2}]] "\n"] "\n" }
+    append text [string range [lindex $lines [expr {$cy-1}]] 0 [expr {$cx-1}]]
+    return $text
+}
+
+# Word count from the start of the document up to (cy,cx), counted the same
+# way as tui-compute-wc (raw \S+ split, no comment-stripping) so a
+# words-before/total-words percentage is meaningful.
+proc tui-words-before-cursor {lines cy cx} {
+    return [llength [regexp -all -inline {\S+} [tui-text-before-cursor $lines $cy $cx]]]
+}
+
+# {pct cc wc} for the cursor_percent/cursor_chars/cursor_words status bar
+# tokens - pct is words-before/total-words (0 for an empty document), same
+# basis as the ctrl+h help dialog's cursor position stat.
+#
+# Throttled (see cstat-due in common.tcl): the scan of everything above the cursor
+# runs at most every ::cfg_cursor_stats_interval seconds, `key` (document) tells the
+# cache when to start over, and ::cstat_stale asks the input loop to wake up so the
+# value is refreshed once the interval has elapsed even if no key is pressed.
+proc tui-cursor-stats {lines cy cx wc_total {key ""}} {
+    if {[cstat-due $key]} {
+        set t0 [cstat-now]
+        set text [tui-text-before-cursor $lines $cy $cx]
+        set cc [string length $text]
+        set wc [regexp -all {\S+} $text]
+        cstat-store $key $t0 $cc $wc
+    } else {
+        lassign $::cstat_val cc wc
+        set ::cstat_stale 1
+    }
+    set pct [expr {$wc_total > 0 ? round($wc * 100.0 / $wc_total) : 0}]
+    return [list $pct $cc $wc]
 }
 
 proc tui-browser {} {
@@ -12345,6 +13256,7 @@ proc tui-editor {filepath {init_state {}}} {
         ? [file mtime $filepath] : 0}]
     set sel_anchor ""
     set sel_sticky  0
+    set mouse_press_pos ""
     if {![info exists ::tui_search]}  { set ::tui_search  "" }
     if {![info exists ::tui_replace]} { set ::tui_replace "" }
 
@@ -12629,7 +13541,8 @@ proc tui-editor {filepath {init_state {}}} {
             set sel_hint [expr {$sel_anchor ne "" ? "$::cfg_lbl_sticky cancel-sel" : "$::cfg_lbl_sticky sel"}]
             set _hzone [status-zone-of help_bar]
             if {$::cfg_help_bar ne "" && $_hzone ne ""} { tui-help [expr {$rows-2}] $::cfg_help_bar $cols $_hzone }
-            if {$wc_dirty && ([status-zone-of words] ne "" || [status-zone-of chars] ne "" || [status-zone-of goal] ne "")} {
+            if {$wc_dirty && ([status-zone-of words] ne "" || [status-zone-of chars] ne "" \
+                    || [status-zone-of goal] ne "" || [status-zone-of cursor_percent] ne "")} {
                 tui-compute-wc
             }
             timer-tick
@@ -12637,6 +13550,13 @@ proc tui-editor {filepath {init_state {}}} {
                 set timer_display $::timer_remaining
             } else {
                 set timer_display [expr {$::cfg_timer_type eq "stopwatch" ? 0 : $::cfg_timer_duration * 60}]
+            }
+            set ::cstat_stale 0
+            if {[status-zone-of cursor_percent] ne "" || [status-zone-of cursor_chars] ne "" \
+                    || [status-zone-of cursor_words] ne ""} {
+                lassign [tui-cursor-stats $lines $cy $cx $wc_cached "$filepath $::ws_n"] _cur_pct _cur_cc _cur_wc
+            } else {
+                set _cur_pct 0; set _cur_cc 0; set _cur_wc 0
             }
             set tui_state [dict create \
                 fn    [expr {$filepath eq "" ? "** scratchpad **" : [file tail $filepath]}] \
@@ -12646,6 +13566,7 @@ proc tui-editor {filepath {init_state {}}} {
                 col   [expr {$cx+1}] \
                 words $wc_cached \
                 chars $cc_cached \
+                cursor_pct $_cur_pct cursor_cc $_cur_cc cursor_wc $_cur_wc \
                 clock [clock format [clock seconds] -format "%H:%M"] \
                 timer $timer_display \
                 ws    $::ws_n \
@@ -12674,6 +13595,9 @@ proc tui-editor {filepath {init_state {}}} {
         } ;# _do_draw
 
         set _gt [expr {($::timer_active && $::cfg_chrono_show) || $::cfg_autosave_enabled ? 50 : -1}]
+        # A cursor_* status value served from the throttle cache is stale: wake up
+        # periodically (cheap, no scan until the interval has elapsed) to refresh it.
+        if {$::cstat_stale && $_gt < 0} { set _gt 250 }
         set key [tui-getch $_gt]
         set rst       1
         set clear_sel 1
@@ -12683,11 +13607,18 @@ proc tui-editor {filepath {init_state {}}} {
             if {!$_hm_bar} {
                 timer-tick
                 set _td [expr {($::timer_active || $::timer_last_tick != 0) ? $::timer_remaining : ($::cfg_timer_type eq "stopwatch" ? 0 : $::cfg_timer_duration * 60)}]
+                if {[status-zone-of cursor_percent] ne "" || [status-zone-of cursor_chars] ne "" \
+                        || [status-zone-of cursor_words] ne ""} {
+                    lassign [tui-cursor-stats $lines $cy $cx $wc_cached "$filepath $::ws_n"] _cur_pct _cur_cc _cur_wc
+                } else {
+                    set _cur_pct 0; set _cur_cc 0; set _cur_wc 0
+                }
                 set _ts [dict create \
                     fn    [expr {$filepath eq "" ? "** scratchpad **" : [file tail $filepath]}] \
                     dirty $dirty sel [expr {$sel_anchor ne ""}] \
                     ln $cy total [llength $lines] col [expr {$cx+1}] \
                     words $wc_cached chars $cc_cached \
+                    cursor_pct $_cur_pct cursor_cc $_cur_cc cursor_wc $_cur_wc \
                     clock [clock format [clock seconds] -format "%H:%M"] \
                     timer $_td ws $::ws_n readonly $readonly]
                 if {$::tui_cmd_mode} {
@@ -12766,12 +13697,57 @@ proc tui-editor {filepath {init_state {}}} {
                 ENTER {
                     set key [lindex [lindex [tui-cmd-menu] $::tui_cmd_idx] 0]
                 }
-                UP - DOWN - SHIFT-UP - SHIFT-DOWN - SHIFT-LEFT - SHIFT-RIGHT - CTRL-UP - CTRL-DOWN - CTRL-LEFT - CTRL-RIGHT - HOME - END - PPAGE - NPAGE - BACKSPACE - DC - TAB {
+                UP - DOWN - SHIFT-UP - SHIFT-DOWN - SHIFT-LEFT - SHIFT-RIGHT - SHIFT-HOME - SHIFT-END - CTRL-UP - CTRL-DOWN - CTRL-LEFT - CTRL-RIGHT - HOME - END - PPAGE - NPAGE - BACKSPACE - DC - TAB - MOUSE {
                     set key ""; set rst 0; set clear_sel 0
                 }
             }
         }
         switch -- $key {
+            MOUSE {
+                set clear_sel 0
+                if {$::tui_mouse_type in {wheelup wheeldown}} {
+                    # Scroll here is purely cursor-driven (same as PPAGE/NPAGE
+                    # below, no independent view offset exists) - moving the
+                    # cursor is what keeps scroll_y from snapping back to it
+                    # on the next iteration.
+                    if {$sticky<0} {set sticky $scx}
+                    set _dv [expr {$::tui_mouse_type eq "wheelup" ? -3 : 3}]
+                    lassign [tui-v2l $vrows [expr {max(0,min([llength $vrows]-1,$vi+$_dv))}] $sticky] cy cx
+                    set rst 0
+                } elseif {!$split && $::tui_mouse_btn == 0} {
+                    set _mi [expr {$::tui_mouse_row - $roff}]
+                    if {$_mi >= 0 && $_mi < $th} {
+                        set _mvi [expr {$scroll_y + $_mi}]
+                        if {$_mvi >= 0 && $_mvi < [llength $vrows]} {
+                            lassign [lindex $vrows $_mvi] _mli _mscol _mecol
+                            set _mdcol [expr {max(0, $::tui_mouse_col - $coff)}]
+                            set _mcx [tui-mouse-hit-col [lindex $lines [expr {$_mli-1}]] $_mscol $_mecol $_mdcol]
+                            switch -- $::tui_mouse_type {
+                                press {
+                                    set cy $_mli; set cx $_mcx
+                                    set mouse_press_pos [list $_mli $_mcx]
+                                    set sel_anchor ""; set sel_sticky 0
+                                }
+                                drag {
+                                    if {$mouse_press_pos ne ""} {
+                                        set cy $_mli; set cx $_mcx
+                                        if {$sel_anchor eq ""} { set sel_anchor $mouse_press_pos }
+                                    }
+                                }
+                                release {
+                                    if {$mouse_press_pos ne ""} {
+                                        set cy $_mli; set cx $_mcx
+                                        if {$sel_anchor ne "" && $sel_anchor eq [list $cy $cx]} {
+                                            set sel_anchor ""
+                                        }
+                                    }
+                                    set mouse_press_pos ""
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             UP {
                 if {$::typewriter_mode && $::cfg_hemingway_mode} {}  \
                 elseif {$vi > 0} { if {$sticky<0} {set sticky $scx}; lassign [tui-v2l $vrows [expr {$vi-1}] $sticky] cy cx }
@@ -12814,6 +13790,22 @@ proc tui-editor {filepath {init_state {}}} {
                     if {$sel_anchor eq ""} { set sel_anchor [list $cy $cx] }
                     if {$cx < [string length [lindex $lines [expr {$cy-1}]]]} { incr cx
                     } elseif {$cy < [llength $lines]} { incr cy; set cx 0 }
+                    set clear_sel 0
+                }
+            }
+            SHIFT-HOME {
+                if {!($::typewriter_mode && $::cfg_hemingway_mode)} {
+                    set sel_sticky 0
+                    if {$sel_anchor eq ""} { set sel_anchor [list $cy $cx] }
+                    set cx [lindex [lindex $vrows $vi] 1]
+                    set clear_sel 0
+                }
+            }
+            SHIFT-END {
+                if {!($::typewriter_mode && $::cfg_hemingway_mode)} {
+                    set sel_sticky 0
+                    if {$sel_anchor eq ""} { set sel_anchor [list $cy $cx] }
+                    set cx [lindex [lindex $vrows $vi] 2]
                     set clear_sel 0
                 }
             }
@@ -13047,6 +14039,7 @@ proc tui-editor {filepath {init_state {}}} {
                             if {$filepath eq ""} { catch {file delete $_ap} }
                         }
                         set ::tui_cmd_mode 0
+                        set message ""
                         puts -nonewline "\033\[2J\033\[H"; flush stdout
                         set wrap_dirty 1
                         set clear_sel 0
@@ -13055,13 +14048,14 @@ proc tui-editor {filepath {init_state {}}} {
                         if {[info procs tui-analyse-dialog] ne ""} {
                             set _ap $filepath
                             if {$_ap eq ""} { set _ap [scratch-tmpfile [join $lines "\n"]] }
-                            tui-analyse-dialog $_ap $rows $cols $cy
+                            tui-analyse-dialog $_ap $rows $cols $cy [tui-sel-single-word $lines $sel_anchor $cy $cx]
                             if {$filepath eq ""} { catch {file delete $_ap} }
                             if {$::tui_rep_jump ne ""} {
                                 set cy [expr {min($::tui_rep_jump, [llength $lines])}]; set cx 0
                             }
                         }
                         set ::tui_cmd_mode 0
+                        set message ""
                         puts -nonewline "\033\[2J\033\[H"; flush stdout
                         set wrap_dirty 1
                         set clear_sel 0
@@ -13072,6 +14066,7 @@ proc tui-editor {filepath {init_state {}}} {
                             if {$_word ne ""} { tui-synonyms-dialog $_word $rows $cols }
                         }
                         set ::tui_cmd_mode 0
+                        set message ""
                         puts -nonewline "\033\[2J\033\[H"; flush stdout
                         set wrap_dirty 1
                         set clear_sel 0
@@ -13327,7 +14322,13 @@ proc tui-editor {filepath {init_state {}}} {
                         set _sel_wc [llength [regexp -all -inline {\S+} $_stxt]]
                         set _sel_cc [string length $_stxt]
                     }
-                    tui-help-dialog $rows $cols $wc_cached $cc_cached $_sel_wc $_sel_cc [words-no-comments [join $lines "\n"]]
+                    set _text_before_cursor [tui-text-before-cursor $lines $cy $cx]
+                    set _cc_before [string length $_text_before_cursor]
+                    set _cursor_pct [format "%.2f" [expr {$wc_cached > 0 \
+                        ? [llength [regexp -all -inline {\S+} $_text_before_cursor]] \
+                            * 100.0 / $wc_cached : 0}]]
+                    tui-help-dialog $rows $cols $wc_cached $cc_cached $_sel_wc $_sel_cc \
+                        [words-no-comments [join $lines "\n"]] $_cursor_pct $_cc_before
                     puts -nonewline "\033\[2J\033\[H"; flush stdout
                     set wrap_dirty 1
                     set clear_sel 0
@@ -13463,10 +14464,11 @@ proc tui-info-dialog {text rows cols} {
 proc tui-stats-dialog {filepath rows cols} {
     if {!$::state_cache_valid} { state-load }
     set name [expr {$filepath eq [scratchpad-stats-path] ? "scratchpad" : [file tail $filepath]}]
-    if {![dict exists $::daily_data $filepath] || [dict size [dict get $::daily_data $filepath]] == 0} {
+    set _key [state-key $filepath]
+    if {![dict exists $::daily_data $_key] || [dict size [dict get $::daily_data $_key]] == 0} {
         return [t br_stats_no_data]
     }
-    set _fdata [dict get $::daily_data $filepath]
+    set _fdata [dict get $::daily_data $_key]
     set _today [clock format [clock seconds] -format "%Y-%m-%d"]
     set _lines [list [list "  [t br_stats_title] - $name" 1] [list "" 0] \
         [list [format "  %-14s %s" "Date" "Words"] 1]]
@@ -13540,10 +14542,11 @@ proc tui-config-dialog {rows cols} {
         set timer_typ  $::cfg_timer_type
         set autosave_en  $::cfg_autosave_enabled
         set autosave_int $::cfg_autosave_interval
+        set mouse_en     $::cfg_tui_mouse
         set tab 0
         set sel 0
         set max_timer 4
-        set max_misc  2
+        set max_misc  3
 
         # Theme tab (src/tui-theme-editor.tcl) is an optional module - every
         # reference to it below is guarded by $_has_theme so this dialog
@@ -13595,6 +14598,9 @@ proc tui-config-dialog {rows cols} {
                 lappend _lines "  $_aen_mark [t autosave_enabled] \[$_aen_txt\]"
                 set _aint_mark [expr {$sel == 1 ? ">" : " "}]
                 lappend _lines "  $_aint_mark [t autosave_interval] $autosave_int"
+                set _mouse_mark [expr {$sel == 2 ? ">" : " "}]
+                set _mouse_txt  [expr {$mouse_en ? "on" : "off"}]
+                lappend _lines "  $_mouse_mark [t tui_mouse_enabled] \[$_mouse_txt\]"
             } else {
                 foreach _l [tui-theme-editor-lines $theme_state $sel] { lappend _lines $_l }
             }
@@ -13631,6 +14637,7 @@ proc tui-config-dialog {rows cols} {
                     } elseif {$tab == 1} {
                         if {$sel == 0} { set autosave_en [expr {!$autosave_en}] }
                         if {$sel == 1 && $autosave_int > 1} { incr autosave_int -1 }
+                        if {$sel == 2} { set mouse_en [expr {!$mouse_en}] }
                     } else {
                         set theme_state [tui-theme-editor-key $theme_state $sel LEFT $rows $cols]
                     }
@@ -13644,6 +14651,7 @@ proc tui-config-dialog {rows cols} {
                     } elseif {$tab == 1} {
                         if {$sel == 0} { set autosave_en [expr {!$autosave_en}] }
                         if {$sel == 1 && $autosave_int < 60} { incr autosave_int }
+                        if {$sel == 2} { set mouse_en [expr {!$mouse_en}] }
                     } else {
                         set theme_state [tui-theme-editor-key $theme_state $sel RIGHT $rows $cols]
                     }
@@ -13655,6 +14663,7 @@ proc tui-config-dialog {rows cols} {
                         if {$sel == 3} { set timer_alrt [expr {!$timer_alrt}] }
                     } elseif {$tab == 1} {
                         if {$sel == 0} { set autosave_en [expr {!$autosave_en}] }
+                        if {$sel == 2} { set mouse_en [expr {!$mouse_en}] }
                     } else {
                         set theme_state [tui-theme-editor-key $theme_state $sel " " $rows $cols]
                     }
@@ -13676,6 +14685,12 @@ proc tui-config-dialog {rows cols} {
                     set ::cfg_timer_alert     $timer_alrt
                     set ::cfg_autosave_enabled  $autosave_en
                     set ::cfg_autosave_interval $autosave_int
+                    set ::cfg_tui_mouse $mouse_en
+                    # Apply live (same escape sequences as tui-init/tui-cleanup) -
+                    # a running session shouldn't need a restart to see this take
+                    # effect, unlike a hand-edited INI.
+                    if {$mouse_en} { puts -nonewline "\033\[?1002h\033\[?1006h" } \
+                    else            { puts -nonewline "\033\[?1006l\033\[?1002l" }
                     if {$_has_theme} { tui-theme-editor-apply $theme_state }
                     ini-save
                     break

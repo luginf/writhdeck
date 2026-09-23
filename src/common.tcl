@@ -218,6 +218,59 @@ proc status-zone-of {tok} {
     return ""
 }
 
+# --- throttled cursor stats (cursor_percent / cursor_chars / cursor_words) -----
+# Each of these needs the character and word counts of the text between the start
+# of the document and the cursor: a full scan of everything above the cursor. Doing
+# that on every keystroke (GUI) or on every 50 ms tick (TUI, timer/autosave) makes
+# slow machines crawl on long documents, and a percentage does not need to be real
+# time. So the scan runs at most once per ::cfg_cursor_stats_interval seconds
+# (stretched to 10x the measured scan cost, so a slow machine self-limits to ~10%
+# CPU), the cached {cc wc} pair is served in between, and callers arrange one
+# trailing refresh (GUI: cstat-schedule; TUI: ::cstat_stale makes the input loop
+# wake up) so a stale value never stays on screen once the cursor stops moving.
+# The cache is keyed (document + editor): a different document is scanned at once.
+set ::cstat_at    0       ;# ms clock of the last scan, 0 = never
+set ::cstat_cost  0       ;# ms the last scan took
+set ::cstat_key   ""
+set ::cstat_val   {0 0}   ;# {cc wc} as of the last scan
+set ::cstat_stale 0       ;# TUI: 1 = last call served the cache, wake up soon
+set ::cstat_after_id ""   ;# GUI: pending trailing refresh
+
+proc cstat-now {} {
+    if {[catch {clock milliseconds} ms]} { set ms [expr {[clock seconds] * 1000}] }
+    return $ms
+}
+
+proc cstat-wait {} {
+    return [expr {max($::cfg_cursor_stats_interval * 1000, $::cstat_cost * 10)}]
+}
+
+# 1 when the cached values are unusable/too old for `key` and a scan is due.
+proc cstat-due {key} {
+    if {$::cfg_cursor_stats_interval <= 0 || $key ne $::cstat_key || $::cstat_at == 0} { return 1 }
+    return [expr {[cstat-now] - $::cstat_at >= [cstat-wait]}]
+}
+
+# Record a scan that started at $t0 (from cstat-now) and gave $cc chars / $wc words.
+proc cstat-store {key t0 cc wc} {
+    set ::cstat_key $key
+    set ::cstat_val [list $cc $wc]
+    set ::cstat_at  [cstat-now]
+    set ::cstat_cost [expr {$::cstat_at - $t0}]
+    set ::cstat_stale 0
+}
+
+# GUI trailing refresh: re-run the status update once the cache has expired.
+proc cstat-schedule {} {
+    if {$::cstat_after_id ne ""} return
+    set ms [expr {[cstat-wait] - ([cstat-now] - $::cstat_at)}]
+    if {$ms < 50} { set ms 50 }
+    set ::cstat_after_id [after $ms {
+        set ::cstat_after_id ""
+        if {[info procs gui-status-update] ne ""} { gui-status-update }
+    }]
+}
+
 proc status-build {tokens state} {
     set fn    [dict get $state fn]
     set dirty [dict get $state dirty]
@@ -230,6 +283,9 @@ proc status-build {tokens state} {
     set clk   [dict get $state clock]
     set timer [dict get $state timer]
     set rdonly [expr {[dict exists $state readonly] ? [dict get $state readonly] : 0}]
+    set cursor_pct [expr {[dict exists $state cursor_pct] ? [dict get $state cursor_pct] : 0}]
+    set cursor_cc  [expr {[dict exists $state cursor_cc]  ? [dict get $state cursor_cc]  : 0}]
+    set cursor_wc  [expr {[dict exists $state cursor_wc]  ? [dict get $state cursor_wc]  : 0}]
     set result ""
     foreach tok $tokens {
         switch -- $tok {
@@ -247,6 +303,9 @@ proc status-build {tokens state} {
             col      { append result [format "  Col %-3d" $col] }
             words    { append result "  ${words}w" }
             chars    { append result "  ${chars}c" }
+            cursor_percent { append result [format "  %d%%" $cursor_pct] }
+            cursor_chars   { append result "  ${cursor_cc}c" }
+            cursor_words   { append result "  ${cursor_wc}w" }
             goal     { if {$::cfg_word_goal > 0} { append result [format "  %d/%d" [daily-today $words] $::cfg_word_goal] } }
             clock    { append result "  $clk" }
             timer    { if {$::cfg_chrono_show} {

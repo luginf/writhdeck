@@ -49,7 +49,9 @@ Le code est organisé en modules dans `src/`, concaténés par `make` pour gén�
 - Procs stats : `daily-open`, `daily-today`, `daily-update`, `daily-cleanup`
 - Format `daily` : une entrée par fichier `"filepath\tdate1\tN1\tdate2\tN2..."` ; le `\t` est la séquence JSON d'échappement (deux caractères `\t`), pas un tab littéral (invalide en JSON). `state-parse-array` utilise `regexp -indices` pour localiser les chaînes entre guillemets dans le JSON brut, les extrait avec `string range`, puis `state-load` applique `string map [list {\\t} "\t"]` avant le `split`. Cette approche gère correctement les séquences échappées sans tenter de matcher du contenu non-échappé.
 
-> **Règle — chemins absolus** : tous les chemins stockés dans `.writhdeck.json` doivent être absolus. Appeler `file normalize $path` en tête de chaque proc qui lit ou écrit un chemin (`cursor-get/put`, `recent-push/remove/rename`, `toggle-favorite`, `daily-open`, `daily-clear`). `state-load` normalise également à la lecture pour corriger les données existantes.
+> **Règle — chemins absolus (favoris/récents)** : `favorites`/`recent` restent TOUJOURS des chemins absolus. Appeler `file normalize $path` en tête de chaque proc qui les lit ou écrit (`recent-push/remove/rename`, `toggle-favorite`). `state-load` normalise également à la lecture pour corriger les données existantes.
+
+> **Clé curseurs/stats — `state-key` (2026-09-14)** : `cursors` et `daily` ne sont PAS forcément des chemins absolus — leur clé passe par `state-key {filepath}` (`state.tcl`), qui applique `cfg_cursor_key_mode` : `"path"` (défaut, comportement historique) → chemin absolu normalisé, identique à avant ; `"name"` → nom de fichier seul (`file tail`), pour survivre à un déplacement/renommage de la note dans un autre dossier (au prix d'un partage de position/historique entre deux notes homonymes dans des dossiers différents). Réglage exposé dans la boîte de dialogue de configuration (`gui-config.tcl`, section Comportement, à côté de "Restaurer position curseur") et persisté `cursor_key_mode = path|name` dans le `.ini`. **Toujours passer par `state-key`** pour lire/écrire `::cursor_cache`/`::daily_data` — ne jamais indexer directement avec un chemin brut ou `[file normalize $path]` (voir `cursor-get/put`, `daily-open/update/clear`, `daily-cleanup` — ce dernier compare via `state-key` de chaque favori, pas le chemin brut, pour reconnaître un favori sous clé "name"). `state-file-parse` ne réapplique `[file normalize]` aux clés lues que si le mode courant est `"path"` — sous `"name"` une clé stockée est déjà un nom de fichier nu, la re-normaliser la résoudrait à tort contre le répertoire courant.
 
 ## Stats d'écriture journalières
 
@@ -321,7 +323,7 @@ Le code est organisé en modules dans le dossier `src/` et construit via un `Mak
 | `src/state.tcl` | ~155 | Persistance JSON, curseurs, favoris, récents, stats quotidiennes |
 | `src/config.tcl` | ~950 | Chargement INI, profils, thèmes, clés, i18n, init thème |
 | `src/common.tcl` | ~340 | Listing docs, backup, parseurs inline, status bar, autosave |
-| `src/analysis.tcl` | ~1080 | Module optionnel (proc-only) : structure, occurrences, répétitions, spellcheck |
+| `src/analysis.tcl` | ~1400 | Module optionnel (proc-only) : structure, occurrences, répétitions, longueur des phrases, spellcheck |
 | `src/subdirs.tcl` | ~40 | Module optionnel (proc-only) : navigation sous-dossiers du browser |
 | `src/gui-config.tcl` | ~920 | Module optionnel GUI : dialogue de configuration des profils (`GUI_CONFIG=no`) |
 | `src/gui-toc-panel.tcl` | ~160 | Module optionnel GUI : panneau TOC épinglé, procs `toc-panel-*` (`GUI_TOC_PANEL=no`) |
@@ -442,6 +444,16 @@ Voir `src/i18n/README.md` pour le guide complet (format, ajout de langue, format
 - **Filtre browser** : taper des lettres filtre les fichiers en temps réel.
 - **Split view tablette** : deux panneaux côte à côte sur tablette (F10 déjà implémenté, split non).
 - **i18n** : interface EN + FR (chaînes actuellement toutes en dur en anglais).
+
+## Récemment implémenté (session 2026-09-23)
+
+- **Outil "Longueur des phrases"** (menu d'analyse GUI, `sentence-dialog` dans `src/analysis.tcl`, pas d'équivalent TUI) : classe chaque phrase en courte / moyenne / longue selon deux seuils en mots (`cfg_sentence_short_max` = 7, `cfg_sentence_long_min` = 16, INI `[behaviour]`, réglables dans le dialogue), surligne les trois classes en 3 couleurs de fond dans l'éditeur (tags `sl_short/medium/long`, temporaires, ne suivent pas les éditions) et donne le pourcentage de chaque classe par chapitre + total. Découpage par ligne (`sentence-split-line` : abréviations, initiales, incises de dialogue, points de suspension, guillemets fermants). 6 langues (`br_sentences_*`), tests dans `tests/test-units.tcl`. Miroir web : `writhdeck-web/src/sentences.js` (règles de découpage à garder identiques). Détails : `.claude/CLAUDE.editor.md`.
+- **Web : menu d'analyse chooser** (`showAnalyseMenu`) dans le même ordre que le menu Tcl, avec Orthographe (spellcheck natif du navigateur) et Synonymes (thésaurus en ligne, nouvel onglet). Voir `writhdeck-web/CLAUDE.md`.
+- Version portée à `v20260923` (`boot.tcl`, `boot-cli.tcl`).
+
+## Récemment implémenté (session 2026-09-14)
+
+- **Clé curseurs/stats configurable (`cfg_cursor_key_mode`, "path"/"name")** : demande explicite de l'utilisateur, portée le même jour aux 3 plateformes (voir `writhdeck-android/CLAUDE.md` "Cursor restore" et `writhdeck-web/CLAUDE.md`). Nouvelle proc `state-key {filepath}` (`src/state.tcl`) — voir section "Persistance" ci-dessus pour le détail complet. Résumé : `cursor-get/put`, `daily-open/update/clear` indexent désormais via `state-key` plutôt qu'un chemin brut ; `daily-cleanup` compare les favoris via `state-key` de chacun (sinon un favori ne serait jamais reconnu sous clé "name", où `::daily_data` est indexé par nom alors que `::favorites_list` reste des chemins) ; `state-file-parse` ne renormalise en chemin absolu que si le mode courant est "path". Réglage exposé dans la boîte de dialogue de config (section Comportement, `tk_optionMenu` à jetons bruts "path"/"name" — pas de libellé traduit comme valeur stockée, contrairement à `cfg_timer_type` qui a ce défaut préexistant, non reproduit ici). `make test-syntax test-i18n test-runtime test-units` -> tout passe (43 tests unitaires, 278 clés i18n × 6 langues). Non testé interactivement (GUI Tk, pas d'affichage disponible dans cette session) — seule la validation syntaxique/runtime/unitaire a pu tourner.
 
 ## Récemment implémenté (session 2026-08-23)
 

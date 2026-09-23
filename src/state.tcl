@@ -90,14 +90,23 @@ proc state-file-parse {path} {
         foreach p [state-parse-array $raw "recent"] {
             lappend recent [file normalize [string map [list {\\} "\\" {\"} "\""] $p]]
         }
+        # cursors/daily keys are re-canonicalized here for legacy/hand-edited data - but
+        # ONLY as a full path (file normalize): in "name" key mode (see state-key below)
+        # a stored key is already a bare filename, and running it through
+        # [file normalize] would wrongly resolve it against the current working
+        # directory instead of leaving it alone.
         set new_cursors {}
-        dict for {k v} $cursors { dict set new_cursors [file normalize $k] $v }
+        dict for {k v} $cursors {
+            set nk [expr {$::cfg_cursor_key_mode eq "name" ? $k : [file normalize $k]}]
+            dict set new_cursors $nk $v
+        }
         set cursors $new_cursors
         foreach item [state-parse-array $raw "daily"] {
             set item [string map [list {\\} "\\" {\"} "\"" {\t} "\t"] $item]
             set parts [split $item "\t"]
             if {[llength $parts] >= 3} {
-                set fp [file normalize [lindex $parts 0]]
+                set fp0 [lindex $parts 0]
+                set fp [expr {$::cfg_cursor_key_mode eq "name" ? $fp0 : [file normalize $fp0]}]
                 if {![dict exists $daily $fp]} { dict set daily $fp {} }
                 for {set i 1} {$i + 1 < [llength $parts]} {incr i 2} {
                     set date [lindex $parts $i]
@@ -172,12 +181,25 @@ proc state-save {} {
         daily     $::daily_data]
 }
 
+
+# cfg_cursor_key_mode ("path", default, or "name"): the key used to persist a cursor
+# position or daily word-count entry for a file. "path" is the note's normalized
+# absolute path, unchanged historical behaviour - a moved/renamed note loses its saved
+# position/stats. "name" is the bare filename only (file tail), ignoring its folder -
+# survives a move/rename into another folder, at the cost of two different notes
+# sharing a filename in different folders then sharing one saved position/history.
+proc state-key {filepath} {
+    set filepath [file normalize $filepath]
+    if {$::cfg_cursor_key_mode eq "name"} { return [file tail $filepath] }
+    return $filepath
+}
+
 proc cursor-get {filepath} {
     if {!$::cfg_cursor_restore} { return {1 0} }
-    set filepath [file normalize $filepath]
+    set key [state-key $filepath]
     if {!$::state_cache_valid} { state-load }
-    if {[dict exists $::cursor_cache $filepath]} {
-        lassign [dict get $::cursor_cache $filepath] cy cx
+    if {[dict exists $::cursor_cache $key]} {
+        lassign [dict get $::cursor_cache $key] cy cx
         return [list [expr {$cy + 1}] $cx]
     }
     return {1 0}
@@ -185,8 +207,8 @@ proc cursor-get {filepath} {
 
 proc cursor-put {filepath cy cx} {
     if {!$::cfg_cursor_restore} return
-    set filepath [file normalize $filepath]
+    set key [state-key $filepath]
     if {!$::state_cache_valid} { state-load }
-    dict set ::cursor_cache $filepath [list [expr {$cy - 1}] $cx]
+    dict set ::cursor_cache $key [list [expr {$cy - 1}] $cx]
     state-save
 }
