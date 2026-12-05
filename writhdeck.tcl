@@ -29,7 +29,7 @@ _w=$(stty -g 2>/dev/null); trap '[ -n "$_w" ] && stty "$_w" 2>/dev/null' EXIT IN
 #
 # # # # # # # # # # # #
 
-set ::version          "v20260923b"
+set ::version          "v20261205"
 
 # bail out immediately when invoked by bash tab-completion
 if {[info exists ::env(COMP_LINE)] || [info exists ::env(COMP_POINT)]} { exit 0 }
@@ -6482,7 +6482,21 @@ if {!$::no_gui} {
         }
     }
 
+    # ::toc_panel_headings caches the heading list shown in the panel, so
+    # toc-panel-select-near-cursor (called from ed-status on every keystroke
+    # and cursor move) doesn't rescan the whole document each time: on a long
+    # file toc-collect costs ~8 ms and ed-status runs twice per key, which
+    # pushed a keystroke past the X autorepeat interval (~33 ms) - events then
+    # piled up, Tk never reached idle, and a held key (Delete, BackSpace, a
+    # letter) showed nothing until release. The cache is rebuilt by
+    # toc-panel-fill, i.e. on open and in toc-panel-refresh (end of the
+    # debounced highlight-headings), so it is at most ~300 ms stale while
+    # typing - line numbers may drift by the lines just inserted, which only
+    # affects which entry is highlighted until the next refresh.
+    set ::toc_panel_headings {}
+
     proc toc-panel-fill {headings} {
+        set ::toc_panel_headings $headings
         set lst .ed.toc.lst
         $lst delete 0 end
         if {![llength $headings]} {
@@ -6498,15 +6512,16 @@ if {!$::no_gui} {
 
     proc toc-panel-select-near-cursor {} {
         if {![winfo exists .ed.toc.lst]} return
-        set headings [toc-collect]
-        if {![llength $headings]} return
+        if {![llength $::toc_panel_headings]} return
         set curline [lindex [split [$::toc_ed index insert] .] 0]
         set presel 0
         set idx 0
-        foreach item $headings {
+        foreach item $::toc_panel_headings {
             if {[lindex $item 0] <= $curline} { set presel $idx }
             incr idx
         }
+        # Only touch the listbox when the current chapter actually changes.
+        if {[.ed.toc.lst curselection] eq $presel} return
         .ed.toc.lst selection clear 0 end
         .ed.toc.lst selection set $presel
         .ed.toc.lst see $presel
@@ -9472,6 +9487,11 @@ frame .ed -bg $bg2
 # .ed.t, panes split .ed.pw.*, dialogues) découple la sélection interne de PRIMARY
 # sans rien changer au copier/coller de l'app.
 option add *Text.exportSelection 0
+# Idem pour les Listbox (TOC épinglée, popup TOC, liste des polices...) : la TOC
+# épinglée re-sélectionne son entrée à chaque déplacement du curseur, ce qui
+# reprenait PRIMARY à chaque frappe (et réveillait les gestionnaires de
+# presse-papiers type parcellite, qui relisent PRIMARY à chaque changement).
+option add *Listbox.exportSelection 0
 
 text .ed.t \
     -wrap word -font $font \

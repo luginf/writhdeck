@@ -874,6 +874,11 @@ frame .ed -bg $bg2
 # .ed.t, panes split .ed.pw.*, dialogues) découple la sélection interne de PRIMARY
 # sans rien changer au copier/coller de l'app.
 option add *Text.exportSelection 0
+# Idem pour les Listbox (TOC épinglée, popup TOC, liste des polices...) : la TOC
+# épinglée re-sélectionne son entrée à chaque déplacement du curseur, ce qui
+# reprenait PRIMARY à chaque frappe (et réveillait les gestionnaires de
+# presse-papiers type parcellite, qui relisent PRIMARY à chaque changement).
+option add *Listbox.exportSelection 0
 
 text .ed.t \
     -wrap word -font $font \
