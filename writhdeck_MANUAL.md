@@ -155,7 +155,7 @@ Since cursor positions and daily stats are keyed by absolute file path, using a 
 
 All actions are rebindable. Use Tk key names (`Control-s`, `Alt-Return`, `F11`, etc.):
 
-`key_save` `key_close` `key_find` `key_replace` `key_goto` `key_open` `key_undo` `key_redo` `key_help` `key_toc` `key_toc_pinned` (default: `Control-Shift-F11`) `key_toc_focus` (default: `Control-F11`) `key_line_numbers` `key_fullscreen` `key_split` `key_split_focus` `key_workspace` (default: `F10`) `key_typewriter` `key_dark_toggle` `key_timer` (default: `Alt-t`)
+`key_save` `key_close` `key_find` `key_find_prev` (default: `Control-Shift-F`) `key_replace` `key_goto` `key_open` `key_undo` `key_redo` `key_help` `key_toc` `key_toc_pinned` (default: `Control-Shift-F11`) `key_toc_focus` (default: `Control-F11`) `key_line_numbers` `key_fullscreen` `key_split` `key_split_focus` `key_workspace` (default: `F10`) `key_typewriter` `key_dark_toggle` `key_timer` (default: `Alt-t`)
 
 ### `[profiles]`
 
@@ -321,6 +321,7 @@ Default mode, requires Tk.
 | Ctrl+Shift+S               | Save as… (with overwrite confirmation)                                  |
 | Ctrl+Q                     | Close file, return to browser                                           |
 | Ctrl+F                     | Find (inline bar, live highlighting, counter)                           |
+| Shift+Ctrl+F               | Find backwards (the `<-` / `->` buttons of the search bar also step through matches) |
 | Ctrl+R                     | Find & Replace (Enter: replace one, Ctrl+Enter: all)                    |
 | Ctrl+Z                     | Undo                                                                    |
 | Ctrl+Y                     | Redo                                                                    |
@@ -405,6 +406,7 @@ Activated via `--no-gui` / `--tui` / `--ng`, or when no windowing system is avai
 | Ctrl+S                                  | Save (scratchpad: prompts for filename first)                |
 | Ctrl+Q / Esc                            | Close file, return to browser                                |
 | Ctrl+F                                  | Find (prompt; repeat to find next)                           |
+| Shift+Ctrl+F                            | Find backwards (needs a terminal reporting extended keys; otherwise Ctrl+F then Up) |
 | Ctrl+R                                  | Find & Replace (global, with replacement counter)            |
 | Ctrl+Z                                  | Undo (100-state stack)                                       |
 | Ctrl+Y                                  | Redo                                                         |
@@ -675,7 +677,7 @@ Les positions de curseur et les statistiques quotidiennes étant indexées par c
 
 Toutes les actions sont reconfigurables. Utiliser les noms de touches Tk (`Control-s`, `Alt-Return`, `F11`, etc.) :
 
-`key_save` `key_close` `key_find` `key_replace` `key_goto` `key_open` `key_undo` `key_redo` `key_help` `key_toc` `key_toc_pinned` (défaut : `Control-Shift-F11`) `key_toc_focus` (défaut : `Control-F11`) `key_line_numbers` `key_fullscreen` `key_split` `key_split_focus` `key_workspace` (défaut : `F10`) `key_typewriter` `key_dark_toggle` `key_timer` (défaut : `Alt-t`)
+`key_save` `key_close` `key_find` `key_find_prev` (défaut : `Control-Shift-F`) `key_replace` `key_goto` `key_open` `key_undo` `key_redo` `key_help` `key_toc` `key_toc_pinned` (défaut : `Control-Shift-F11`) `key_toc_focus` (défaut : `Control-F11`) `key_line_numbers` `key_fullscreen` `key_split` `key_split_focus` `key_workspace` (défaut : `F10`) `key_typewriter` `key_dark_toggle` `key_timer` (défaut : `Alt-t`)
 
 ### `[profiles]`
 
@@ -843,6 +845,7 @@ Mode par défaut, nécessite Tk.
 | Ctrl+Shift+S               | Enregistrer sous… (avec confirmation d'écrasement)                              |
 | Ctrl+Q                     | Fermer le fichier, retour au navigateur                                         |
 | Ctrl+F                     | Rechercher (barre inline, surbrillance en direct, compteur)                     |
+| Maj+Ctrl+F                 | Rechercher en arrière (les boutons `<-` / `->` de la barre parcourent aussi les résultats) |
 | Ctrl+R                     | Rechercher & Remplacer (Entrée : remplacer un, Ctrl+Entrée : tous)              |
 | Ctrl+Z                     | Annuler                                                                         |
 | Ctrl+Y                     | Rétablir                                                                        |
@@ -927,6 +930,7 @@ Activé via `--no-gui` / `--tui` / `--ng`, ou si aucun système de fenêtrage n'
 | Ctrl+S                                  | Enregistrer (bloc-notes : demande un nom de fichier d'abord)        |
 | Ctrl+Q / Échap                          | Fermer le fichier, retour au navigateur                             |
 | Ctrl+F                                  | Rechercher (invite ; répéter pour trouver le suivant)               |
+| Maj+Ctrl+F                              | Rechercher en arrière (terminal à touches étendues ; sinon Ctrl+F puis Haut) |
 | Ctrl+R                                  | Rechercher & Remplacer (global, avec compteur de remplacements)     |
 | Ctrl+Z                                  | Annuler (pile de 100 états)                                         |
 | Ctrl+Y                                  | Rétablir                                                            |

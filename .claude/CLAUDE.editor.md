@@ -48,6 +48,10 @@ The one subtlety: a real click that lands directly on `.ed.t` (the common case -
 
 **GUI copy/cut** — `bind $w <c>` in `bind-cmd-mode` intercepted Ctrl+C because in Tk a modifier-less binding matches all modifier states, and widget-level bindings override class-level `<<Copy>>`. Fix: explicit `<$::cfg_key_copy>` and `<$::cfg_key_cut>` bindings registered both on `.ed.t` (main section) and inside `bind-cmd-mode` (covers split/WS2 panes). Uses `tk_textCopy %W` / `tk_textCut %W`.
 
+## Search (find forward / backward)
+
+`key_find` (`Control-f`) and `key_find_prev` (`Control-Shift-F`, `[keys]`). GUI: `<-` / `->` buttons in the search bar, `::search_dir` (1/-1) drives the incremental `search-update` (run on every KeyRelease of the field) and Return; `search-back` is the editor binding. TUI: `tui-find-pos` (pure, wraps around) + `tui-prompt`'s optional `dirVar` (Up/Down switch direction, the two search keys validate). Legacy terminals send the same byte for Ctrl+F and Ctrl+Shift+F: the `CTRL-SHIFT-F` token only comes from CSI u / modifyOtherKeys reports, which WrithDeck does not enable itself.
+
 ## Modal command mode
 
 Editor mode activated by pressing the command-mode key (default: ESC) in the editor (GUI or TUI). Allows quick access to common functions without breaking focus from text.

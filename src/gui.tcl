@@ -990,6 +990,7 @@ after idle cursor-setup
 set ::search_term  ""
 set ::search_count ""
 set ::search_ed    ".ed.t"
+set ::search_dir   1     ;# 1 = forward, -1 = backward
 set ::toc_ed       ".ed.t"
 set ::toc_panel_open 0
 
@@ -997,10 +998,16 @@ frame .ed.sf -bg $bg_bar
 label .ed.sf.lbl -text " Find: " -bg $bg_bar -fg $fg_bar -font $font_sm
 entry .ed.sf.e   -bg $bg -fg $fg -font $font_sm -insertbackground $fg \
     -relief flat -bd 1 -width 32 -highlightthickness 0
+button .ed.sf.prev -text " <- " -bg $bg_bar -fg $fg_bar -font $font_sm \
+    -relief flat -command search-prev -padx 2 -takefocus 0
+button .ed.sf.next -text " -> " -bg $bg_bar -fg $fg_bar -font $font_sm \
+    -relief flat -command search-next -padx 2 -takefocus 0
 label .ed.sf.cnt -textvariable ::search_count \
     -bg $bg_bar -fg $fg_bar -font $font_sm -width 14 -anchor w
 pack .ed.sf.lbl -side left
 pack .ed.sf.e   -side left -padx 4
+pack .ed.sf.prev -side left
+pack .ed.sf.next -side left
 pack .ed.sf.cnt -side left
 
 frame .ed.sf.r -bg $bg_bar
@@ -1577,6 +1584,7 @@ proc search-bar-pack {} {
 
 proc search-open {} {
     set ::search_ed [active-ed]
+    set ::search_dir 1
     if {![winfo ismapped .ed.sf]} {
         search-bar-pack
     }
@@ -1589,6 +1597,7 @@ proc search-open {} {
 
 proc replace-open {} {
     set ::search_ed [active-ed]
+    set ::search_dir 1
     if {![winfo ismapped .ed.sf]} {
         search-bar-pack
     }
@@ -1611,6 +1620,7 @@ proc replace-one {} {
         .ed.t insert $pos $repl
         $t mark set insert "$pos + [string length $repl] chars"
         $t see insert
+        set ::search_dir 1   ;# never land back inside the replacement
         search-update
     }
 }
@@ -1657,25 +1667,63 @@ proc search-update {} {
     set capped [expr {$count >= $cap}]
     set plural [expr {$count != 1 ? "s" : ""}]
     set ::search_count " $count match${plural}[expr {$capped ? {+} : {}}]"
-    set pos [.ed.t search -nocase -forwards -- $term [$t index insert] end]
-    if {$pos eq ""} { set pos [.ed.t search -nocase -forwards -- $term 1.0 end] }
+    if {$::search_dir < 0} {
+        # "+ 1 chars": keep a match starting at the cursor, so that the
+        # KeyRelease events following a backward step do not move it again
+        set pos [.ed.t search -nocase -backwards -- $term "[$t index insert] + 1 chars" 1.0]
+        if {$pos eq ""} { set pos [.ed.t search -nocase -backwards -- $term end 1.0] }
+    } else {
+        set pos [.ed.t search -nocase -forwards -- $term [$t index insert] end]
+        if {$pos eq ""} { set pos [.ed.t search -nocase -forwards -- $term 1.0 end] }
+    }
     if {$pos ne ""} { $t mark set insert $pos; $t see insert }
 }
 
+proc search-goto {pos} {
+    if {$pos eq ""} return
+    $::search_ed mark set insert $pos
+    $::search_ed see insert
+    ed-status
+}
+
 proc search-next {} {
+    set ::search_dir 1
     if {$::search_term eq ""} return
     set t $::search_ed
     set pos [.ed.t search -nocase -forwards -- $::search_term "[$t index insert] + 1 chars" end]
     if {$pos eq ""} { set pos [.ed.t search -nocase -forwards -- $::search_term 1.0 end] }
-    if {$pos ne ""} { $t mark set insert $pos; $t see insert }
+    search-goto $pos
 }
 
 proc search-prev {} {
+    set ::search_dir -1
     if {$::search_term eq ""} return
     set t $::search_ed
     set pos [.ed.t search -nocase -backwards -- $::search_term [$t index insert] 1.0]
     if {$pos eq ""} { set pos [.ed.t search -nocase -backwards -- $::search_term end 1.0] }
-    if {$pos ne ""} { $t mark set insert $pos; $t see insert }
+    search-goto $pos
+}
+
+# Backward-search key pressed in the text: open the bar if needed, then step back
+proc search-back {} {
+    if {![winfo ismapped .ed.sf]} {
+        search-open
+    } else {
+        set ::search_ed [active-ed]
+    }
+    search-prev
+}
+
+# Shift+Return: one step back, without changing the direction of Return
+proc search-prev-once {} {
+    set dir $::search_dir
+    search-prev
+    set ::search_dir $dir
+}
+
+# Return in the search field follows the current direction
+proc search-again {} {
+    if {$::search_dir < 0} { search-prev } else { search-next }
 }
 
 proc close-editor {{force_browser 0}} {
@@ -1759,6 +1807,8 @@ proc apply-theme {} {
     catch { .ed.sf.lbl configure -bg $bg_bar -fg $fg_bar }
     catch { .ed.sf.e configure -bg $bg -fg $fg -insertbackground $fg }
     catch { .ed.sf.cnt configure -bg $bg_bar -fg $fg_bar }
+    catch { .ed.sf.prev configure -bg $bg_bar -fg $fg_bar }
+    catch { .ed.sf.next configure -bg $bg_bar -fg $fg_bar }
     catch { .ed.sf.r configure -bg $bg_bar }
     catch { .ed.sf.r.lbl configure -bg $bg_bar -fg $fg_bar }
     catch { .ed.sf.r.e configure -bg $bg -fg $fg -insertbackground $fg }
@@ -1857,13 +1907,15 @@ foreach _k {Left Right Up Down BackSpace Delete} {
 bind .ed.t <$::cfg_key_undo> "if {\$::typewriter_mode && \$::cfg_hemingway_mode} break"
 bind .ed.t <$::cfg_key_replace> { replace-open;      break }
 bind .ed.t <$::cfg_key_find>    { search-open;       break }
+bind .ed.t <$::cfg_key_find_prev> { search-back;     break }
 bind .ed.t <$::cfg_key_open>    { open-file-dialog;  break }
 
 bind .ed.sf.e <KeyRelease>   { search-update }
-bind .ed.sf.e <Return>       { search-next }
-bind .ed.sf.e <Shift-Return> { search-prev }
+bind .ed.sf.e <Return>       { search-again }
+bind .ed.sf.e <Shift-Return> { search-prev-once }
 bind .ed.sf.e <Escape>       { search-close }
-bind .ed.sf.e <Control-f>    { search-next; break }
+bind .ed.sf.e <$::cfg_key_find>      { search-next; break }
+bind .ed.sf.e <$::cfg_key_find_prev> { search-prev; break }
 bind .ed.sf.e <Tab>          { focus .ed.sf.r.e; break }
 
 bind .ed.sf.r.e <Return>        { replace-one }
@@ -2821,6 +2873,7 @@ proc help-dialog {} {
             [key-label $::cfg_key_save_as]      [t help_save_as] \
             [key-label $::cfg_key_close]        [t help_return_browser] \
             [key-label $::cfg_key_find]         [t help_find_next] \
+            [key-label $::cfg_key_find_prev]    [t help_find_prev] \
             [key-label $::cfg_key_replace]      [t help_find_replace] \
             [key-label $::cfg_key_open]         [t help_k_open] \
             [key-label $::cfg_key_goto]         [t help_k_goto] \
@@ -3111,7 +3164,7 @@ proc ini-reload {} {
         catch { .ed.pw.${side}.t configure -font $f }
     }
     foreach _w {.ed.bar.left .ed.bar.right .ed.bar.msg .ed.bar.center .ed.bar.help
-                .ed.sf.lbl .ed.sf.cnt .ed.sf.r.lbl .ed.sf.r.one .ed.sf.r.all
+                .ed.sf.lbl .ed.sf.cnt .ed.sf.prev .ed.sf.next .ed.sf.r.lbl .ed.sf.r.one .ed.sf.r.all
                 .br.bar.left .br.bar.right} {
         catch { $_w configure -font $::font_sm }
     }

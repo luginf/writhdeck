@@ -29,7 +29,7 @@ _w=$(stty -g 2>/dev/null); trap '[ -n "$_w" ] && stty "$_w" 2>/dev/null' EXIT IN
 #
 # # # # # # # # # # # #
 
-set ::version          "v20260923"
+set ::version          "v20261224"
 
 # bail out immediately when invoked by bash tab-completion
 if {[info exists ::env(COMP_LINE)] || [info exists ::env(COMP_POINT)]} { exit 0 }
@@ -475,6 +475,7 @@ set ::cfg_key_save         "Control-s"
 set ::cfg_key_save_as      "Control-S"
 set ::cfg_key_close        "Control-q"
 set ::cfg_key_find         "Control-f"
+set ::cfg_key_find_prev    "Control-Shift-F"
 set ::cfg_key_replace      "Control-r"
 set ::cfg_key_help         "Control-h"
 set ::cfg_key_goto         "Control-g"
@@ -854,6 +855,7 @@ proc ini-load {} {
                 key_save_as      { set ::cfg_key_save_as      $v }
                 key_close        { set ::cfg_key_close        $v }
                 key_find         { set ::cfg_key_find         $v }
+                key_find_prev    { set ::cfg_key_find_prev    $v }
                 key_replace      { set ::cfg_key_replace      $v }
                 key_help         { set ::cfg_key_help         $v }
                 key_goto         { set ::cfg_key_goto         $v }
@@ -1060,6 +1062,7 @@ proc ini-save {} {
     puts $fh "key_save_as      = $::cfg_key_save_as"
     puts $fh "key_close        = $::cfg_key_close"
     puts $fh "key_find         = $::cfg_key_find"
+    puts $fh "key_find_prev    = $::cfg_key_find_prev"
     puts $fh "key_replace      = $::cfg_key_replace"
     puts $fh "key_help         = $::cfg_key_help"
     puts $fh "key_goto         = $::cfg_key_goto"
@@ -1198,6 +1201,9 @@ proc tk-key-to-tui {key} {
         scan $letter %c code
         return [format %c [expr {$code - 96}]]
     }
+    # distinct token: legacy terminals send the same byte as Control-<letter>,
+    # only extended key reports (see tui-getch) can tell them apart
+    if {[regexp {^control-shift-([a-z])$} $k -> letter]} { return "CTRL-SHIFT-[string toupper $letter]" }
     if {$k eq "control-space"} { return "\x00" }
     if {$k eq "escape"}        { return "ESC" }
     if {[regexp {^f(\d+)$} $k -> n]} { return "F$n" }
@@ -1207,6 +1213,7 @@ proc tk-key-to-tui {key} {
 # Return a short human-readable label for a Tk key name
 proc key-label {key} {
     if {[regexp -nocase {^control-([a-z])$} $key -> l]} { return "^[string toupper $l]" }
+    if {[regexp -nocase {^control-shift-([a-z])$} $key -> l]} { return "^+[string toupper $l]" }
     if {[string tolower $key] eq "control-space"}        { return "^SPC" }
     if {[string tolower $key] eq "control-shift-space"}  { return "^+SPC" }
     if {[string tolower $key] eq "escape"}               { return "ESC" }
@@ -1220,6 +1227,7 @@ proc keys-init {} {
     set ::cfg_tui_save_as    [tk-key-to-tui $::cfg_key_save_as]
     set ::cfg_tui_close      [tk-key-to-tui $::cfg_key_close]
     set ::cfg_tui_find       [tk-key-to-tui $::cfg_key_find]
+    set ::cfg_tui_find_prev  [tk-key-to-tui $::cfg_key_find_prev]
     set ::cfg_tui_replace    [tk-key-to-tui $::cfg_key_replace]
     set ::cfg_tui_help       [tk-key-to-tui $::cfg_key_help]
     set ::cfg_tui_goto       [tk-key-to-tui $::cfg_key_goto]
@@ -1244,6 +1252,7 @@ proc keys-init {} {
     set ::cfg_lbl_save       [key-label $::cfg_key_save]
     set ::cfg_lbl_close      [key-label $::cfg_key_close]
     set ::cfg_lbl_find       [key-label $::cfg_key_find]
+    set ::cfg_lbl_find_prev  [key-label $::cfg_key_find_prev]
     set ::cfg_lbl_replace    [key-label $::cfg_key_replace]
     set ::cfg_lbl_help       [key-label $::cfg_key_help]
     set ::cfg_lbl_goto       [key-label $::cfg_key_goto]
@@ -1269,6 +1278,7 @@ proc keys-init {} {
     set pairs [list \
         key_save $::cfg_tui_save \
         key_close $::cfg_tui_close  key_find $::cfg_tui_find \
+        key_find_prev $::cfg_tui_find_prev \
         key_replace $::cfg_tui_replace  key_help $::cfg_tui_help \
         key_goto $::cfg_tui_goto  key_open $::cfg_tui_open \
         key_undo $::cfg_tui_undo  key_copy $::cfg_tui_copy \
@@ -1436,6 +1446,7 @@ dict set ::i18n en {
     help_k_sticky      "Toggle selection"
     help_k_copy        "Copy"
     help_k_find        "Find"
+    help_k_find_prev   "Find back"
     help_k_cut         "Cut"
     help_k_replace     "Replace"
     help_k_paste       "Paste"
@@ -1560,6 +1571,7 @@ dict set ::i18n fr {
     help_k_sticky      "Activer sélection"
     help_k_copy        "Copier"
     help_k_find        "Chercher"
+    help_k_find_prev   "Chercher <-"
     help_k_cut         "Couper"
     help_k_replace     "Remplacer"
     help_k_paste       "Coller"
@@ -5035,6 +5047,7 @@ proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1} {wc_nc -1} {cursor
         [list [format $f2 $lbl_close  [t help_k_close]   $lbl_selall [t help_k_sel_all]] 0] \
         [list [format $f2 $lbl_sticky [t help_k_sticky]  $lbl_copy   [t help_k_copy]]   0] \
         [list [format $f2 $lbl_find   [t help_k_find]    $lbl_cut    [t help_k_cut]]    0] \
+        [list [format $f2 $::cfg_lbl_find_prev [t help_k_find_prev] $_e $_e]          0] \
         [list [format $f2 $lbl_repl   [t help_k_replace] $lbl_paste  [t help_k_paste]]  0] \
         [list [format $f2 $lbl_goto   [t help_k_goto]    $lbl_lnum   [t help_k_lnum]]   0] \
         [list [format $f2 $lbl_open   [t help_k_open]    $lbl_tw     [t help_k_typewriter]] 0] \
@@ -5171,6 +5184,13 @@ proc tui-getch {{timeout -1}} {
             }
             return MOUSE
         }
+        # Ctrl+Shift+letter, only reported by terminals using extended key
+        # encodings (CSI u, or xterm modifyOtherKeys); others send Ctrl+letter
+        if {[regexp {^\[(\d+);6u$} $seq -> code] || [regexp {^\[27;6;(\d+)~$} $seq -> code]} {
+            if {($code >= 65 && $code <= 90) || ($code >= 97 && $code <= 122)} {
+                return "CTRL-SHIFT-[string toupper [format %c $code]]"
+            }
+        }
         switch -exact -- "\x1b$seq" {
             "\x1b\[A"     { return UP    }  "\x1b\[B"     { return DOWN  }
             "\x1b\[C"     { return RIGHT }  "\x1b\[D"     { return LEFT  }
@@ -5235,6 +5255,35 @@ proc tui-getch {{timeout -1}} {
     if {$b == 13  || $b == 10} { return ENTER }
     if {$b == 9}               { return TAB }
     return [format %c $b]
+}
+
+# -- Search --------------------------------------------------------------------
+
+# Next occurrence of term (case-insensitive) after (dir 1) or before (dir -1)
+# the cursor, wrapping around the document. cy is 1-based. Returns {cy cx}, or
+# {} when the term is absent.
+proc tui-find-pos {lines term cy cx dir} {
+    set term [string tolower $term]
+    set n [llength $lines]
+    # n+1 passes: the cursor line is visited again after wrapping
+    for {set i 0} {$i <= $n} {incr i} {
+        set li [expr {($cy - 1 + $dir * $i + $n) % $n + 1}]
+        set l  [string tolower [lindex $lines [expr {$li - 1}]]]
+        if {$dir > 0} {
+            set idx [string first $term $l [expr {$i == 0 ? $cx + 1 : 0}]]
+        } else {
+            # last match starting before the cursor (first pass) or anywhere
+            set limit [expr {$i == 0 ? $cx : [string length $l]}]
+            set idx -1
+            set p [string first $term $l]
+            while {$p >= 0 && $p < $limit} {
+                set idx $p
+                set p [string first $term $l [expr {$p + 1}]]
+            }
+        }
+        if {$idx >= 0} { return [list $li $idx] }
+    }
+    return {}
 }
 
 # -- Word wrap -----------------------------------------------------------------
@@ -5369,7 +5418,11 @@ proc tui-v2l {vrows vi scx} {
 
 # -- TUI helpers ---------------------------------------------------------------
 
-proc tui-prompt {label rows cols} {
+# dirVar (optional) turns the prompt into a search field: the caller's variable
+# holds the direction (1 forward, -1 backward), Up/Down change it, and the two
+# search keys validate the prompt in their own direction.
+proc tui-prompt {label rows cols {dirVar ""}} {
+    if {$dirVar ne ""} { upvar 1 $dirVar dir }
     set buf ""
     set ::tui_escaped 0
     # On DOS cooked mode, the triggering key (e.g. 'n') was sent with a
@@ -5379,12 +5432,24 @@ proc tui-prompt {label rows cols} {
     set skip_leading_enters 0
     while 1 {
         set d " $label$buf"
+        if {$dirVar ne ""} {
+            set d " $label [expr {$dir < 0 ? {<-} : {->}}] (Up/Down): $buf"
+        }
         tui-bar [expr {$rows-1}] $d "" $cols
         puts -nonewline "\033\[?25h"; tui-move [expr {$rows-1}] [string length $d]; flush stdout
         set k [tui-getch]; puts -nonewline "\033\[?25l"
         if {$skip_leading_enters} {
             if {$k eq "ENTER"} { continue }
             set skip_leading_enters 0
+        }
+        if {$dirVar ne ""} {
+            if {$k eq $::cfg_tui_find}      { set dir 1;  return $buf }
+            if {$k eq $::cfg_tui_find_prev} { set dir -1; return $buf }
+            if {$k eq "UP"}   { set dir -1; continue }
+            if {$k eq "DOWN"} { set dir 1;  continue }
+            # other control tokens must not end up in the search term
+            if {[string length $k] > 1 && [regexp {^[A-Z][A-Z0-9:-]+} $k]
+                    && $k ni {ESC ENTER BACKSPACE MOUSE}} continue
         }
         switch -- $k {
             ESC       { set ::tui_escaped 1; return "" }
@@ -7176,20 +7241,18 @@ proc tui-editor {filepath {init_state {}}} {
                         }
                         tui-mark-dirty
                     }
-                } elseif {$key eq $::cfg_tui_find} {
+                } elseif {$key eq $::cfg_tui_find || $key eq $::cfg_tui_find_prev} {
                     lassign [tui-size] rows cols
-                    set term [string trim [tui-prompt "find: " $rows $cols]]
-                    if {$term ne ""} { set ::tui_search $term }
-                    if {$::tui_search ne ""} {
-                        set found 0; set n [llength $lines]
-                        for {set i 0} {$i < $n} {incr i} {
-                            set li [expr {($cy - 1 + $i) % $n + 1}]
-                            set l  [lindex $lines [expr {$li - 1}]]
-                            set from [expr {$li == $cy && $i == 0 ? $cx + 1 : 0}]
-                            set idx [string first [string tolower $::tui_search] [string tolower $l] $from]
-                            if {$idx >= 0} { set cy $li; set cx $idx; set found 1; break }
+                    set dir [expr {$key eq $::cfg_tui_find ? 1 : -1}]
+                    set term [string trim [tui-prompt "find" $rows $cols dir]]
+                    if {!$::tui_escaped} {
+                        if {$term ne ""} { set ::tui_search $term }
+                        if {$::tui_search ne ""} {
+                            set pos [tui-find-pos $lines $::tui_search $cy $cx $dir]
+                            if {[llength $pos]} {
+                                lassign $pos cy cx
+                            } else { set message "not found: $::tui_search"; set msg_time [clock seconds] }
                         }
-                        if {!$found} { set message "not found: $::tui_search"; set msg_time [clock seconds] }
                     }
                     set clear_sel 0
                 } elseif {$key eq $::cfg_tui_replace} {

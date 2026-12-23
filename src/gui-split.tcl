@@ -57,6 +57,7 @@ if {!$::no_gui} {
         bind $t <$::cfg_key_undo>           "if {\$::typewriter_mode && \$::cfg_hemingway_mode} break; [list catch [list $t edit undo]]; ed-status; break"
         bind $t <$::cfg_key_redo>           "[list catch [list $t edit redo]]; ed-status; break"
         bind $t <$::cfg_key_find>           { search-open; break }
+        bind $t <$::cfg_key_find_prev>      { search-back; break }
         bind $t <$::cfg_key_replace>        { replace-open; break }
         bind $t <$::cfg_key_open>           { open-file-dialog; break }
         bind $t <$::cfg_key_typewriter>     { typewriter-toggle; break }
@@ -195,6 +196,7 @@ if {!$::no_gui} {
         bind .ed.pw.r.t <$::cfg_key_undo>        { catch {.ed.pw.r.t edit undo}; ed-status; break }
         bind .ed.pw.r.t <$::cfg_key_redo>        { catch {.ed.pw.r.t edit redo}; ed-status; break }
         bind .ed.pw.r.t <$::cfg_key_find>        { search-open; break }
+        bind .ed.pw.r.t <$::cfg_key_find_prev>   { search-back; break }
         bind .ed.pw.r.t <$::cfg_key_replace>     { replace-open; break }
         bind .ed.pw.r.t <$::cfg_key_open>        { open-file-dialog; break }
         bind .ed.pw.r.t <$::cfg_key_toc>         { toc-show; break }

@@ -179,6 +179,7 @@ set ::cfg_key_save         "Control-s"
 set ::cfg_key_save_as      "Control-S"
 set ::cfg_key_close        "Control-q"
 set ::cfg_key_find         "Control-f"
+set ::cfg_key_find_prev    "Control-Shift-F"
 set ::cfg_key_replace      "Control-r"
 set ::cfg_key_help         "Control-h"
 set ::cfg_key_goto         "Control-g"
@@ -558,6 +559,7 @@ proc ini-load {} {
                 key_save_as      { set ::cfg_key_save_as      $v }
                 key_close        { set ::cfg_key_close        $v }
                 key_find         { set ::cfg_key_find         $v }
+                key_find_prev    { set ::cfg_key_find_prev    $v }
                 key_replace      { set ::cfg_key_replace      $v }
                 key_help         { set ::cfg_key_help         $v }
                 key_goto         { set ::cfg_key_goto         $v }
@@ -764,6 +766,7 @@ proc ini-save {} {
     puts $fh "key_save_as      = $::cfg_key_save_as"
     puts $fh "key_close        = $::cfg_key_close"
     puts $fh "key_find         = $::cfg_key_find"
+    puts $fh "key_find_prev    = $::cfg_key_find_prev"
     puts $fh "key_replace      = $::cfg_key_replace"
     puts $fh "key_help         = $::cfg_key_help"
     puts $fh "key_goto         = $::cfg_key_goto"
@@ -902,6 +905,9 @@ proc tk-key-to-tui {key} {
         scan $letter %c code
         return [format %c [expr {$code - 96}]]
     }
+    # distinct token: legacy terminals send the same byte as Control-<letter>,
+    # only extended key reports (see tui-getch) can tell them apart
+    if {[regexp {^control-shift-([a-z])$} $k -> letter]} { return "CTRL-SHIFT-[string toupper $letter]" }
     if {$k eq "control-space"} { return "\x00" }
     if {$k eq "escape"}        { return "ESC" }
     if {[regexp {^f(\d+)$} $k -> n]} { return "F$n" }
@@ -911,6 +917,7 @@ proc tk-key-to-tui {key} {
 # Return a short human-readable label for a Tk key name
 proc key-label {key} {
     if {[regexp -nocase {^control-([a-z])$} $key -> l]} { return "^[string toupper $l]" }
+    if {[regexp -nocase {^control-shift-([a-z])$} $key -> l]} { return "^+[string toupper $l]" }
     if {[string tolower $key] eq "control-space"}        { return "^SPC" }
     if {[string tolower $key] eq "control-shift-space"}  { return "^+SPC" }
     if {[string tolower $key] eq "escape"}               { return "ESC" }
@@ -924,6 +931,7 @@ proc keys-init {} {
     set ::cfg_tui_save_as    [tk-key-to-tui $::cfg_key_save_as]
     set ::cfg_tui_close      [tk-key-to-tui $::cfg_key_close]
     set ::cfg_tui_find       [tk-key-to-tui $::cfg_key_find]
+    set ::cfg_tui_find_prev  [tk-key-to-tui $::cfg_key_find_prev]
     set ::cfg_tui_replace    [tk-key-to-tui $::cfg_key_replace]
     set ::cfg_tui_help       [tk-key-to-tui $::cfg_key_help]
     set ::cfg_tui_goto       [tk-key-to-tui $::cfg_key_goto]
@@ -948,6 +956,7 @@ proc keys-init {} {
     set ::cfg_lbl_save       [key-label $::cfg_key_save]
     set ::cfg_lbl_close      [key-label $::cfg_key_close]
     set ::cfg_lbl_find       [key-label $::cfg_key_find]
+    set ::cfg_lbl_find_prev  [key-label $::cfg_key_find_prev]
     set ::cfg_lbl_replace    [key-label $::cfg_key_replace]
     set ::cfg_lbl_help       [key-label $::cfg_key_help]
     set ::cfg_lbl_goto       [key-label $::cfg_key_goto]
@@ -973,6 +982,7 @@ proc keys-init {} {
     set pairs [list \
         key_save $::cfg_tui_save \
         key_close $::cfg_tui_close  key_find $::cfg_tui_find \
+        key_find_prev $::cfg_tui_find_prev \
         key_replace $::cfg_tui_replace  key_help $::cfg_tui_help \
         key_goto $::cfg_tui_goto  key_open $::cfg_tui_open \
         key_undo $::cfg_tui_undo  key_copy $::cfg_tui_copy \

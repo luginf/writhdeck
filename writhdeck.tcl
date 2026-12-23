@@ -29,7 +29,7 @@ _w=$(stty -g 2>/dev/null); trap '[ -n "$_w" ] && stty "$_w" 2>/dev/null' EXIT IN
 #
 # # # # # # # # # # # #
 
-set ::version          "v20261205"
+set ::version          "v20261224"
 
 # bail out immediately when invoked by bash tab-completion
 if {[info exists ::env(COMP_LINE)] || [info exists ::env(COMP_POINT)]} { exit 0 }
@@ -539,6 +539,7 @@ set ::cfg_key_save         "Control-s"
 set ::cfg_key_save_as      "Control-S"
 set ::cfg_key_close        "Control-q"
 set ::cfg_key_find         "Control-f"
+set ::cfg_key_find_prev    "Control-Shift-F"
 set ::cfg_key_replace      "Control-r"
 set ::cfg_key_help         "Control-h"
 set ::cfg_key_goto         "Control-g"
@@ -918,6 +919,7 @@ proc ini-load {} {
                 key_save_as      { set ::cfg_key_save_as      $v }
                 key_close        { set ::cfg_key_close        $v }
                 key_find         { set ::cfg_key_find         $v }
+                key_find_prev    { set ::cfg_key_find_prev    $v }
                 key_replace      { set ::cfg_key_replace      $v }
                 key_help         { set ::cfg_key_help         $v }
                 key_goto         { set ::cfg_key_goto         $v }
@@ -1124,6 +1126,7 @@ proc ini-save {} {
     puts $fh "key_save_as      = $::cfg_key_save_as"
     puts $fh "key_close        = $::cfg_key_close"
     puts $fh "key_find         = $::cfg_key_find"
+    puts $fh "key_find_prev    = $::cfg_key_find_prev"
     puts $fh "key_replace      = $::cfg_key_replace"
     puts $fh "key_help         = $::cfg_key_help"
     puts $fh "key_goto         = $::cfg_key_goto"
@@ -1262,6 +1265,9 @@ proc tk-key-to-tui {key} {
         scan $letter %c code
         return [format %c [expr {$code - 96}]]
     }
+    # distinct token: legacy terminals send the same byte as Control-<letter>,
+    # only extended key reports (see tui-getch) can tell them apart
+    if {[regexp {^control-shift-([a-z])$} $k -> letter]} { return "CTRL-SHIFT-[string toupper $letter]" }
     if {$k eq "control-space"} { return "\x00" }
     if {$k eq "escape"}        { return "ESC" }
     if {[regexp {^f(\d+)$} $k -> n]} { return "F$n" }
@@ -1271,6 +1277,7 @@ proc tk-key-to-tui {key} {
 # Return a short human-readable label for a Tk key name
 proc key-label {key} {
     if {[regexp -nocase {^control-([a-z])$} $key -> l]} { return "^[string toupper $l]" }
+    if {[regexp -nocase {^control-shift-([a-z])$} $key -> l]} { return "^+[string toupper $l]" }
     if {[string tolower $key] eq "control-space"}        { return "^SPC" }
     if {[string tolower $key] eq "control-shift-space"}  { return "^+SPC" }
     if {[string tolower $key] eq "escape"}               { return "ESC" }
@@ -1284,6 +1291,7 @@ proc keys-init {} {
     set ::cfg_tui_save_as    [tk-key-to-tui $::cfg_key_save_as]
     set ::cfg_tui_close      [tk-key-to-tui $::cfg_key_close]
     set ::cfg_tui_find       [tk-key-to-tui $::cfg_key_find]
+    set ::cfg_tui_find_prev  [tk-key-to-tui $::cfg_key_find_prev]
     set ::cfg_tui_replace    [tk-key-to-tui $::cfg_key_replace]
     set ::cfg_tui_help       [tk-key-to-tui $::cfg_key_help]
     set ::cfg_tui_goto       [tk-key-to-tui $::cfg_key_goto]
@@ -1308,6 +1316,7 @@ proc keys-init {} {
     set ::cfg_lbl_save       [key-label $::cfg_key_save]
     set ::cfg_lbl_close      [key-label $::cfg_key_close]
     set ::cfg_lbl_find       [key-label $::cfg_key_find]
+    set ::cfg_lbl_find_prev  [key-label $::cfg_key_find_prev]
     set ::cfg_lbl_replace    [key-label $::cfg_key_replace]
     set ::cfg_lbl_help       [key-label $::cfg_key_help]
     set ::cfg_lbl_goto       [key-label $::cfg_key_goto]
@@ -1333,6 +1342,7 @@ proc keys-init {} {
     set pairs [list \
         key_save $::cfg_tui_save \
         key_close $::cfg_tui_close  key_find $::cfg_tui_find \
+        key_find_prev $::cfg_tui_find_prev \
         key_replace $::cfg_tui_replace  key_help $::cfg_tui_help \
         key_goto $::cfg_tui_goto  key_open $::cfg_tui_open \
         key_undo $::cfg_tui_undo  key_copy $::cfg_tui_copy \
@@ -1638,6 +1648,7 @@ dict set ::i18n en {
     help_k_sticky      "Toggle selection"
     help_k_copy        "Copy"
     help_k_find        "Find"
+    help_k_find_prev   "Find back"
     help_k_cut         "Cut"
     help_k_replace     "Replace"
     help_k_paste       "Paste"
@@ -1797,6 +1808,7 @@ dict set ::i18n_gui en {
     help_save_as           "Save as"
     help_return_browser    "Return to browser"
     help_find_next         "Find (Enter: next  Shift+Enter: prev)"
+    help_find_prev         "Find backwards (also the <- button)"
     help_find_replace      "Find & Replace (Enter: replace one  Ctrl+Enter: all)"
     help_para_word         "Paragraph / word navigation"
     help_toc_marker        "Table of contents  (%s)"
@@ -1942,6 +1954,7 @@ dict set ::i18n de {
     help_k_sticky      "Auswahl umschalten"
     help_k_copy        "Kopieren"
     help_k_find        "Suchen"
+    help_k_find_prev   "Rueckwaerts"
     help_k_cut         "Ausschneiden"
     help_k_replace     "Ersetzen"
     help_k_paste       "Einfuegen"
@@ -2101,6 +2114,7 @@ dict set ::i18n_gui de {
     help_save_as           "Speichern unter"
     help_return_browser    "Zurück zum Browser"
     help_find_next         "Suchen (Eingabe: naechstes  Umschalt+Eingabe: vorheriges)"
+    help_find_prev         "Rueckwaerts suchen (auch Taste <-)"
     help_find_replace      "Suchen und ersetzen (Eingabe: eines ersetzen  Strg+Eingabe: alles)"
     help_para_word         "Absatz- / Wort-Navigation"
     help_toc_marker        "Inhaltsverzeichnis  (%s)"
@@ -2246,6 +2260,7 @@ dict set ::i18n es {
     help_k_sticky      "Activar seleccion"
     help_k_copy        "Copiar"
     help_k_find        "Buscar"
+    help_k_find_prev   "Buscar <-"
     help_k_cut         "Cortar"
     help_k_replace     "Reemplazar"
     help_k_paste       "Pegar"
@@ -2405,6 +2420,7 @@ dict set ::i18n_gui es {
     help_save_as           "Guardar como"
     help_return_browser    "Volver al navegador"
     help_find_next         "Buscar (Intro: siguiente  Mayus+Intro: anterior)"
+    help_find_prev         "Buscar hacia atras (tambien el boton <-)"
     help_find_replace      "Buscar y reemplazar (Intro: reemplazar uno  Ctrl+Intro: todo)"
     help_para_word         "Navegacion por parrafo / palabra"
     help_toc_marker        "Tabla de contenidos  (%s)"
@@ -2550,6 +2566,7 @@ dict set ::i18n fr {
     help_k_sticky      "Activer sélection"
     help_k_copy        "Copier"
     help_k_find        "Chercher"
+    help_k_find_prev   "Chercher <-"
     help_k_cut         "Couper"
     help_k_replace     "Remplacer"
     help_k_paste       "Coller"
@@ -2709,6 +2726,7 @@ dict set ::i18n_gui fr {
     help_save_as           "Enregistrer sous"
     help_return_browser    "Retour au navigateur"
     help_find_next         "Chercher (Entrée : suivant  Maj+Entrée : précédent)"
+    help_find_prev         "Chercher en arrière (aussi le bouton <-)"
     help_find_replace      "Chercher et remplacer (Entrée : remplacer un  Ctrl+Entrée : tout)"
     help_para_word         "Navigation par paragraphe / mot"
     help_toc_marker        "Table des matières  (%s)"
@@ -2854,6 +2872,7 @@ dict set ::i18n ko {
     help_k_sticky      "선택 토글"
     help_k_copy        "복사"
     help_k_find        "찾기"
+    help_k_find_prev   "이전 찾기"
     help_k_cut         "잘라내기"
     help_k_replace     "바꾸기"
     help_k_paste       "붙여넣기"
@@ -3013,6 +3032,7 @@ dict set ::i18n_gui ko {
     help_save_as           "다른 이름으로 저장"
     help_return_browser    "브라우저로 돌아가기"
     help_find_next         "찾기 (Enter: 다음  Shift+Enter: 이전)"
+    help_find_prev         "뒤로 찾기 (<- 버튼도 가능)"
     help_find_replace      "찾기 및 바꾸기 (Enter: 하나 바꾸기  Ctrl+Enter: 모두)"
     help_para_word         "단락 / 단어 탐색"
     help_toc_marker        "목차  (%s)"
@@ -3158,6 +3178,7 @@ dict set ::i18n no {
     help_k_sticky      "Veksle valg"
     help_k_copy        "Kopier"
     help_k_find        "Finn"
+    help_k_find_prev   "Finn <-"
     help_k_cut         "Klipp ut"
     help_k_replace     "Erstatt"
     help_k_paste       "Lim inn"
@@ -3317,6 +3338,7 @@ dict set ::i18n_gui no {
     help_save_as           "Lagre som"
     help_return_browser    "Tilbake til nettleser"
     help_find_next         "Finn (Enter: neste  Shift+Enter: forrige)"
+    help_find_prev         "Finn bakover (ogsaa knappen <-)"
     help_find_replace      "Finn og erstatt (Enter: erstatt en  Ctrl+Enter: alt)"
     help_para_word         "Avsnitt- / ordnavigering"
     help_toc_marker        "Innholdsfortegnelse  (%s)"
@@ -6712,6 +6734,7 @@ if {!$::no_gui} {
         bind $t <$::cfg_key_undo>           "if {\$::typewriter_mode && \$::cfg_hemingway_mode} break; [list catch [list $t edit undo]]; ed-status; break"
         bind $t <$::cfg_key_redo>           "[list catch [list $t edit redo]]; ed-status; break"
         bind $t <$::cfg_key_find>           { search-open; break }
+        bind $t <$::cfg_key_find_prev>      { search-back; break }
         bind $t <$::cfg_key_replace>        { replace-open; break }
         bind $t <$::cfg_key_open>           { open-file-dialog; break }
         bind $t <$::cfg_key_typewriter>     { typewriter-toggle; break }
@@ -6850,6 +6873,7 @@ if {!$::no_gui} {
         bind .ed.pw.r.t <$::cfg_key_undo>        { catch {.ed.pw.r.t edit undo}; ed-status; break }
         bind .ed.pw.r.t <$::cfg_key_redo>        { catch {.ed.pw.r.t edit redo}; ed-status; break }
         bind .ed.pw.r.t <$::cfg_key_find>        { search-open; break }
+        bind .ed.pw.r.t <$::cfg_key_find_prev>   { search-back; break }
         bind .ed.pw.r.t <$::cfg_key_replace>     { replace-open; break }
         bind .ed.pw.r.t <$::cfg_key_open>        { open-file-dialog; break }
         bind .ed.pw.r.t <$::cfg_key_toc>         { toc-show; break }
@@ -9603,6 +9627,7 @@ after idle cursor-setup
 set ::search_term  ""
 set ::search_count ""
 set ::search_ed    ".ed.t"
+set ::search_dir   1     ;# 1 = forward, -1 = backward
 set ::toc_ed       ".ed.t"
 set ::toc_panel_open 0
 
@@ -9610,10 +9635,16 @@ frame .ed.sf -bg $bg_bar
 label .ed.sf.lbl -text " Find: " -bg $bg_bar -fg $fg_bar -font $font_sm
 entry .ed.sf.e   -bg $bg -fg $fg -font $font_sm -insertbackground $fg \
     -relief flat -bd 1 -width 32 -highlightthickness 0
+button .ed.sf.prev -text " <- " -bg $bg_bar -fg $fg_bar -font $font_sm \
+    -relief flat -command search-prev -padx 2 -takefocus 0
+button .ed.sf.next -text " -> " -bg $bg_bar -fg $fg_bar -font $font_sm \
+    -relief flat -command search-next -padx 2 -takefocus 0
 label .ed.sf.cnt -textvariable ::search_count \
     -bg $bg_bar -fg $fg_bar -font $font_sm -width 14 -anchor w
 pack .ed.sf.lbl -side left
 pack .ed.sf.e   -side left -padx 4
+pack .ed.sf.prev -side left
+pack .ed.sf.next -side left
 pack .ed.sf.cnt -side left
 
 frame .ed.sf.r -bg $bg_bar
@@ -10190,6 +10221,7 @@ proc search-bar-pack {} {
 
 proc search-open {} {
     set ::search_ed [active-ed]
+    set ::search_dir 1
     if {![winfo ismapped .ed.sf]} {
         search-bar-pack
     }
@@ -10202,6 +10234,7 @@ proc search-open {} {
 
 proc replace-open {} {
     set ::search_ed [active-ed]
+    set ::search_dir 1
     if {![winfo ismapped .ed.sf]} {
         search-bar-pack
     }
@@ -10224,6 +10257,7 @@ proc replace-one {} {
         .ed.t insert $pos $repl
         $t mark set insert "$pos + [string length $repl] chars"
         $t see insert
+        set ::search_dir 1   ;# never land back inside the replacement
         search-update
     }
 }
@@ -10270,25 +10304,63 @@ proc search-update {} {
     set capped [expr {$count >= $cap}]
     set plural [expr {$count != 1 ? "s" : ""}]
     set ::search_count " $count match${plural}[expr {$capped ? {+} : {}}]"
-    set pos [.ed.t search -nocase -forwards -- $term [$t index insert] end]
-    if {$pos eq ""} { set pos [.ed.t search -nocase -forwards -- $term 1.0 end] }
+    if {$::search_dir < 0} {
+        # "+ 1 chars": keep a match starting at the cursor, so that the
+        # KeyRelease events following a backward step do not move it again
+        set pos [.ed.t search -nocase -backwards -- $term "[$t index insert] + 1 chars" 1.0]
+        if {$pos eq ""} { set pos [.ed.t search -nocase -backwards -- $term end 1.0] }
+    } else {
+        set pos [.ed.t search -nocase -forwards -- $term [$t index insert] end]
+        if {$pos eq ""} { set pos [.ed.t search -nocase -forwards -- $term 1.0 end] }
+    }
     if {$pos ne ""} { $t mark set insert $pos; $t see insert }
 }
 
+proc search-goto {pos} {
+    if {$pos eq ""} return
+    $::search_ed mark set insert $pos
+    $::search_ed see insert
+    ed-status
+}
+
 proc search-next {} {
+    set ::search_dir 1
     if {$::search_term eq ""} return
     set t $::search_ed
     set pos [.ed.t search -nocase -forwards -- $::search_term "[$t index insert] + 1 chars" end]
     if {$pos eq ""} { set pos [.ed.t search -nocase -forwards -- $::search_term 1.0 end] }
-    if {$pos ne ""} { $t mark set insert $pos; $t see insert }
+    search-goto $pos
 }
 
 proc search-prev {} {
+    set ::search_dir -1
     if {$::search_term eq ""} return
     set t $::search_ed
     set pos [.ed.t search -nocase -backwards -- $::search_term [$t index insert] 1.0]
     if {$pos eq ""} { set pos [.ed.t search -nocase -backwards -- $::search_term end 1.0] }
-    if {$pos ne ""} { $t mark set insert $pos; $t see insert }
+    search-goto $pos
+}
+
+# Backward-search key pressed in the text: open the bar if needed, then step back
+proc search-back {} {
+    if {![winfo ismapped .ed.sf]} {
+        search-open
+    } else {
+        set ::search_ed [active-ed]
+    }
+    search-prev
+}
+
+# Shift+Return: one step back, without changing the direction of Return
+proc search-prev-once {} {
+    set dir $::search_dir
+    search-prev
+    set ::search_dir $dir
+}
+
+# Return in the search field follows the current direction
+proc search-again {} {
+    if {$::search_dir < 0} { search-prev } else { search-next }
 }
 
 proc close-editor {{force_browser 0}} {
@@ -10372,6 +10444,8 @@ proc apply-theme {} {
     catch { .ed.sf.lbl configure -bg $bg_bar -fg $fg_bar }
     catch { .ed.sf.e configure -bg $bg -fg $fg -insertbackground $fg }
     catch { .ed.sf.cnt configure -bg $bg_bar -fg $fg_bar }
+    catch { .ed.sf.prev configure -bg $bg_bar -fg $fg_bar }
+    catch { .ed.sf.next configure -bg $bg_bar -fg $fg_bar }
     catch { .ed.sf.r configure -bg $bg_bar }
     catch { .ed.sf.r.lbl configure -bg $bg_bar -fg $fg_bar }
     catch { .ed.sf.r.e configure -bg $bg -fg $fg -insertbackground $fg }
@@ -10470,13 +10544,15 @@ foreach _k {Left Right Up Down BackSpace Delete} {
 bind .ed.t <$::cfg_key_undo> "if {\$::typewriter_mode && \$::cfg_hemingway_mode} break"
 bind .ed.t <$::cfg_key_replace> { replace-open;      break }
 bind .ed.t <$::cfg_key_find>    { search-open;       break }
+bind .ed.t <$::cfg_key_find_prev> { search-back;     break }
 bind .ed.t <$::cfg_key_open>    { open-file-dialog;  break }
 
 bind .ed.sf.e <KeyRelease>   { search-update }
-bind .ed.sf.e <Return>       { search-next }
-bind .ed.sf.e <Shift-Return> { search-prev }
+bind .ed.sf.e <Return>       { search-again }
+bind .ed.sf.e <Shift-Return> { search-prev-once }
 bind .ed.sf.e <Escape>       { search-close }
-bind .ed.sf.e <Control-f>    { search-next; break }
+bind .ed.sf.e <$::cfg_key_find>      { search-next; break }
+bind .ed.sf.e <$::cfg_key_find_prev> { search-prev; break }
 bind .ed.sf.e <Tab>          { focus .ed.sf.r.e; break }
 
 bind .ed.sf.r.e <Return>        { replace-one }
@@ -11434,6 +11510,7 @@ proc help-dialog {} {
             [key-label $::cfg_key_save_as]      [t help_save_as] \
             [key-label $::cfg_key_close]        [t help_return_browser] \
             [key-label $::cfg_key_find]         [t help_find_next] \
+            [key-label $::cfg_key_find_prev]    [t help_find_prev] \
             [key-label $::cfg_key_replace]      [t help_find_replace] \
             [key-label $::cfg_key_open]         [t help_k_open] \
             [key-label $::cfg_key_goto]         [t help_k_goto] \
@@ -11724,7 +11801,7 @@ proc ini-reload {} {
         catch { .ed.pw.${side}.t configure -font $f }
     }
     foreach _w {.ed.bar.left .ed.bar.right .ed.bar.msg .ed.bar.center .ed.bar.help
-                .ed.sf.lbl .ed.sf.cnt .ed.sf.r.lbl .ed.sf.r.one .ed.sf.r.all
+                .ed.sf.lbl .ed.sf.cnt .ed.sf.prev .ed.sf.next .ed.sf.r.lbl .ed.sf.r.one .ed.sf.r.all
                 .br.bar.left .br.bar.right} {
         catch { $_w configure -font $::font_sm }
     }
@@ -12129,6 +12206,7 @@ proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1} {wc_nc -1} {cursor
         [list [format $f2 $lbl_close  [t help_k_close]   $lbl_selall [t help_k_sel_all]] 0] \
         [list [format $f2 $lbl_sticky [t help_k_sticky]  $lbl_copy   [t help_k_copy]]   0] \
         [list [format $f2 $lbl_find   [t help_k_find]    $lbl_cut    [t help_k_cut]]    0] \
+        [list [format $f2 $::cfg_lbl_find_prev [t help_k_find_prev] $_e $_e]          0] \
         [list [format $f2 $lbl_repl   [t help_k_replace] $lbl_paste  [t help_k_paste]]  0] \
         [list [format $f2 $lbl_goto   [t help_k_goto]    $lbl_lnum   [t help_k_lnum]]   0] \
         [list [format $f2 $lbl_open   [t help_k_open]    $lbl_tw     [t help_k_typewriter]] 0] \
@@ -12265,6 +12343,13 @@ proc tui-getch {{timeout -1}} {
             }
             return MOUSE
         }
+        # Ctrl+Shift+letter, only reported by terminals using extended key
+        # encodings (CSI u, or xterm modifyOtherKeys); others send Ctrl+letter
+        if {[regexp {^\[(\d+);6u$} $seq -> code] || [regexp {^\[27;6;(\d+)~$} $seq -> code]} {
+            if {($code >= 65 && $code <= 90) || ($code >= 97 && $code <= 122)} {
+                return "CTRL-SHIFT-[string toupper [format %c $code]]"
+            }
+        }
         switch -exact -- "\x1b$seq" {
             "\x1b\[A"     { return UP    }  "\x1b\[B"     { return DOWN  }
             "\x1b\[C"     { return RIGHT }  "\x1b\[D"     { return LEFT  }
@@ -12329,6 +12414,35 @@ proc tui-getch {{timeout -1}} {
     if {$b == 13  || $b == 10} { return ENTER }
     if {$b == 9}               { return TAB }
     return [format %c $b]
+}
+
+# -- Search --------------------------------------------------------------------
+
+# Next occurrence of term (case-insensitive) after (dir 1) or before (dir -1)
+# the cursor, wrapping around the document. cy is 1-based. Returns {cy cx}, or
+# {} when the term is absent.
+proc tui-find-pos {lines term cy cx dir} {
+    set term [string tolower $term]
+    set n [llength $lines]
+    # n+1 passes: the cursor line is visited again after wrapping
+    for {set i 0} {$i <= $n} {incr i} {
+        set li [expr {($cy - 1 + $dir * $i + $n) % $n + 1}]
+        set l  [string tolower [lindex $lines [expr {$li - 1}]]]
+        if {$dir > 0} {
+            set idx [string first $term $l [expr {$i == 0 ? $cx + 1 : 0}]]
+        } else {
+            # last match starting before the cursor (first pass) or anywhere
+            set limit [expr {$i == 0 ? $cx : [string length $l]}]
+            set idx -1
+            set p [string first $term $l]
+            while {$p >= 0 && $p < $limit} {
+                set idx $p
+                set p [string first $term $l [expr {$p + 1}]]
+            }
+        }
+        if {$idx >= 0} { return [list $li $idx] }
+    }
+    return {}
 }
 
 # -- Word wrap -----------------------------------------------------------------
@@ -12463,7 +12577,11 @@ proc tui-v2l {vrows vi scx} {
 
 # -- TUI helpers ---------------------------------------------------------------
 
-proc tui-prompt {label rows cols} {
+# dirVar (optional) turns the prompt into a search field: the caller's variable
+# holds the direction (1 forward, -1 backward), Up/Down change it, and the two
+# search keys validate the prompt in their own direction.
+proc tui-prompt {label rows cols {dirVar ""}} {
+    if {$dirVar ne ""} { upvar 1 $dirVar dir }
     set buf ""
     set ::tui_escaped 0
     # On DOS cooked mode, the triggering key (e.g. 'n') was sent with a
@@ -12473,12 +12591,24 @@ proc tui-prompt {label rows cols} {
     set skip_leading_enters 0
     while 1 {
         set d " $label$buf"
+        if {$dirVar ne ""} {
+            set d " $label [expr {$dir < 0 ? {<-} : {->}}] (Up/Down): $buf"
+        }
         tui-bar [expr {$rows-1}] $d "" $cols
         puts -nonewline "\033\[?25h"; tui-move [expr {$rows-1}] [string length $d]; flush stdout
         set k [tui-getch]; puts -nonewline "\033\[?25l"
         if {$skip_leading_enters} {
             if {$k eq "ENTER"} { continue }
             set skip_leading_enters 0
+        }
+        if {$dirVar ne ""} {
+            if {$k eq $::cfg_tui_find}      { set dir 1;  return $buf }
+            if {$k eq $::cfg_tui_find_prev} { set dir -1; return $buf }
+            if {$k eq "UP"}   { set dir -1; continue }
+            if {$k eq "DOWN"} { set dir 1;  continue }
+            # other control tokens must not end up in the search term
+            if {[string length $k] > 1 && [regexp {^[A-Z][A-Z0-9:-]+} $k]
+                    && $k ni {ESC ENTER BACKSPACE MOUSE}} continue
         }
         switch -- $k {
             ESC       { set ::tui_escaped 1; return "" }
@@ -14270,20 +14400,18 @@ proc tui-editor {filepath {init_state {}}} {
                         }
                         tui-mark-dirty
                     }
-                } elseif {$key eq $::cfg_tui_find} {
+                } elseif {$key eq $::cfg_tui_find || $key eq $::cfg_tui_find_prev} {
                     lassign [tui-size] rows cols
-                    set term [string trim [tui-prompt "find: " $rows $cols]]
-                    if {$term ne ""} { set ::tui_search $term }
-                    if {$::tui_search ne ""} {
-                        set found 0; set n [llength $lines]
-                        for {set i 0} {$i < $n} {incr i} {
-                            set li [expr {($cy - 1 + $i) % $n + 1}]
-                            set l  [lindex $lines [expr {$li - 1}]]
-                            set from [expr {$li == $cy && $i == 0 ? $cx + 1 : 0}]
-                            set idx [string first [string tolower $::tui_search] [string tolower $l] $from]
-                            if {$idx >= 0} { set cy $li; set cx $idx; set found 1; break }
+                    set dir [expr {$key eq $::cfg_tui_find ? 1 : -1}]
+                    set term [string trim [tui-prompt "find" $rows $cols dir]]
+                    if {!$::tui_escaped} {
+                        if {$term ne ""} { set ::tui_search $term }
+                        if {$::tui_search ne ""} {
+                            set pos [tui-find-pos $lines $::tui_search $cy $cx $dir]
+                            if {[llength $pos]} {
+                                lassign $pos cy cx
+                            } else { set message "not found: $::tui_search"; set msg_time [clock seconds] }
                         }
-                        if {!$found} { set message "not found: $::tui_search"; set msg_time [clock seconds] }
                     }
                     set clear_sel 0
                 } elseif {$key eq $::cfg_tui_replace} {

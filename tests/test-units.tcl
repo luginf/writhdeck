@@ -267,6 +267,22 @@ lassign [sentence-stats $_sc 7 16] _tot _rows
 check-eq "sentence stats total"        $_tot                                                 {2 1 1}
 check-eq "sentence stats rows"         $_rows                                                {{0 {} 1 0 0} {1 Ch1 1 1 1} {2 Ch2 0 0 0}}
 
+# -- TUI search ----------------------------------------------------------------
+set _fl {"ab cd AB" "" "xx ab"}
+check-eq "find forward same line"   [tui-find-pos $_fl ab 1 0 1]   {1 6}
+check-eq "find forward next line"   [tui-find-pos $_fl ab 1 6 1]   {3 3}
+check-eq "find forward wrap"        [tui-find-pos $_fl ab 3 3 1]   {1 0}
+check-eq "find backward same line"  [tui-find-pos $_fl ab 1 6 -1]  {1 0}
+check-eq "find backward wrap"       [tui-find-pos $_fl ab 1 0 -1]  {3 3}
+check-eq "find backward prev line"  [tui-find-pos $_fl ab 3 3 -1]  {1 6}
+check-eq "find only match forward"  [tui-find-pos $_fl xx 3 3 1]   {3 0}
+check-eq "find only match backward" [tui-find-pos $_fl xx 3 0 -1]  {3 0}
+check-eq "find absent"              [tui-find-pos $_fl zz 1 0 -1]  {}
+keys-init
+check-eq "find_prev token"          $::cfg_tui_find_prev           CTRL-SHIFT-F
+check-eq "find_prev label"          $::cfg_lbl_find_prev           "^+F"
+check-eq "find_prev no conflict"    [string match *find_prev* $::cfg_key_error] 0
+
 # ================================================================================
 file delete -force $sandbox
 

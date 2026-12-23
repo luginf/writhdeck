@@ -353,6 +353,7 @@ proc tui-help-dialog {rows cols wc cc {sel_wc -1} {sel_cc -1} {wc_nc -1} {cursor
         [list [format $f2 $lbl_close  [t help_k_close]   $lbl_selall [t help_k_sel_all]] 0] \
         [list [format $f2 $lbl_sticky [t help_k_sticky]  $lbl_copy   [t help_k_copy]]   0] \
         [list [format $f2 $lbl_find   [t help_k_find]    $lbl_cut    [t help_k_cut]]    0] \
+        [list [format $f2 $::cfg_lbl_find_prev [t help_k_find_prev] $_e $_e]          0] \
         [list [format $f2 $lbl_repl   [t help_k_replace] $lbl_paste  [t help_k_paste]]  0] \
         [list [format $f2 $lbl_goto   [t help_k_goto]    $lbl_lnum   [t help_k_lnum]]   0] \
         [list [format $f2 $lbl_open   [t help_k_open]    $lbl_tw     [t help_k_typewriter]] 0] \
@@ -489,6 +490,13 @@ proc tui-getch {{timeout -1}} {
             }
             return MOUSE
         }
+        # Ctrl+Shift+letter, only reported by terminals using extended key
+        # encodings (CSI u, or xterm modifyOtherKeys); others send Ctrl+letter
+        if {[regexp {^\[(\d+);6u$} $seq -> code] || [regexp {^\[27;6;(\d+)~$} $seq -> code]} {
+            if {($code >= 65 && $code <= 90) || ($code >= 97 && $code <= 122)} {
+                return "CTRL-SHIFT-[string toupper [format %c $code]]"
+            }
+        }
         switch -exact -- "\x1b$seq" {
             "\x1b\[A"     { return UP    }  "\x1b\[B"     { return DOWN  }
             "\x1b\[C"     { return RIGHT }  "\x1b\[D"     { return LEFT  }
@@ -579,6 +587,35 @@ proc tui-getch {{timeout -1}} {
     }
     # <<< DOS-ONLY
     return [format %c $b]
+}
+
+# -- Search --------------------------------------------------------------------
+
+# Next occurrence of term (case-insensitive) after (dir 1) or before (dir -1)
+# the cursor, wrapping around the document. cy is 1-based. Returns {cy cx}, or
+# {} when the term is absent.
+proc tui-find-pos {lines term cy cx dir} {
+    set term [string tolower $term]
+    set n [llength $lines]
+    # n+1 passes: the cursor line is visited again after wrapping
+    for {set i 0} {$i <= $n} {incr i} {
+        set li [expr {($cy - 1 + $dir * $i + $n) % $n + 1}]
+        set l  [string tolower [lindex $lines [expr {$li - 1}]]]
+        if {$dir > 0} {
+            set idx [string first $term $l [expr {$i == 0 ? $cx + 1 : 0}]]
+        } else {
+            # last match starting before the cursor (first pass) or anywhere
+            set limit [expr {$i == 0 ? $cx : [string length $l]}]
+            set idx -1
+            set p [string first $term $l]
+            while {$p >= 0 && $p < $limit} {
+                set idx $p
+                set p [string first $term $l [expr {$p + 1}]]
+            }
+        }
+        if {$idx >= 0} { return [list $li $idx] }
+    }
+    return {}
 }
 
 # -- Word wrap -----------------------------------------------------------------
@@ -713,7 +750,11 @@ proc tui-v2l {vrows vi scx} {
 
 # -- TUI helpers ---------------------------------------------------------------
 
-proc tui-prompt {label rows cols} {
+# dirVar (optional) turns the prompt into a search field: the caller's variable
+# holds the direction (1 forward, -1 backward), Up/Down change it, and the two
+# search keys validate the prompt in their own direction.
+proc tui-prompt {label rows cols {dirVar ""}} {
+    if {$dirVar ne ""} { upvar 1 $dirVar dir }
     set buf ""
     set ::tui_escaped 0
     # On DOS cooked mode, the triggering key (e.g. 'n') was sent with a
@@ -726,12 +767,24 @@ proc tui-prompt {label rows cols} {
     # <<< DOS-ONLY
     while 1 {
         set d " $label$buf"
+        if {$dirVar ne ""} {
+            set d " $label [expr {$dir < 0 ? {<-} : {->}}] (Up/Down): $buf"
+        }
         tui-bar [expr {$rows-1}] $d "" $cols
         puts -nonewline "\033\[?25h"; tui-move [expr {$rows-1}] [string length $d]; flush stdout
         set k [tui-getch]; puts -nonewline "\033\[?25l"
         if {$skip_leading_enters} {
             if {$k eq "ENTER"} { continue }
             set skip_leading_enters 0
+        }
+        if {$dirVar ne ""} {
+            if {$k eq $::cfg_tui_find}      { set dir 1;  return $buf }
+            if {$k eq $::cfg_tui_find_prev} { set dir -1; return $buf }
+            if {$k eq "UP"}   { set dir -1; continue }
+            if {$k eq "DOWN"} { set dir 1;  continue }
+            # other control tokens must not end up in the search term
+            if {[string length $k] > 1 && [regexp {^[A-Z][A-Z0-9:-]+} $k]
+                    && $k ni {ESC ENTER BACKSPACE MOUSE}} continue
         }
         switch -- $k {
             ESC       { set ::tui_escaped 1; return "" }
@@ -2528,20 +2581,18 @@ proc tui-editor {filepath {init_state {}}} {
                         }
                         tui-mark-dirty
                     }
-                } elseif {$key eq $::cfg_tui_find} {
+                } elseif {$key eq $::cfg_tui_find || $key eq $::cfg_tui_find_prev} {
                     lassign [tui-size] rows cols
-                    set term [string trim [tui-prompt "find: " $rows $cols]]
-                    if {$term ne ""} { set ::tui_search $term }
-                    if {$::tui_search ne ""} {
-                        set found 0; set n [llength $lines]
-                        for {set i 0} {$i < $n} {incr i} {
-                            set li [expr {($cy - 1 + $i) % $n + 1}]
-                            set l  [lindex $lines [expr {$li - 1}]]
-                            set from [expr {$li == $cy && $i == 0 ? $cx + 1 : 0}]
-                            set idx [string first [string tolower $::tui_search] [string tolower $l] $from]
-                            if {$idx >= 0} { set cy $li; set cx $idx; set found 1; break }
+                    set dir [expr {$key eq $::cfg_tui_find ? 1 : -1}]
+                    set term [string trim [tui-prompt "find" $rows $cols dir]]
+                    if {!$::tui_escaped} {
+                        if {$term ne ""} { set ::tui_search $term }
+                        if {$::tui_search ne ""} {
+                            set pos [tui-find-pos $lines $::tui_search $cy $cx $dir]
+                            if {[llength $pos]} {
+                                lassign $pos cy cx
+                            } else { set message "not found: $::tui_search"; set msg_time [clock seconds] }
                         }
-                        if {!$found} { set message "not found: $::tui_search"; set msg_time [clock seconds] }
                     }
                     set clear_sel 0
                 } elseif {$key eq $::cfg_tui_replace} {
