@@ -1,0 +1,37 @@
+name: Publish release
+
+# Pushing a tag "vYYYYMMDD" (same value as ::version in src/boot.tcl) builds
+# the program, runs the tests and attaches the single-file scripts to a release.
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tcl/Tk
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tcl tk xvfb xauth
+
+      - name: Check that the tag matches the program version
+        run: grep -Eq "^set ::version +\"${GITHUB_REF_NAME}\"" src/boot.tcl
+
+      - name: Build and test
+        run: |
+          make
+          xvfb-run -a make test
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            writhdeck.tcl writhdeck-cli-compact.tcl \
+            --verify-tag --title "WrithDeck Tcl/Tk version" --generate-notes

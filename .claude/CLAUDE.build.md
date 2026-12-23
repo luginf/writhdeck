@@ -155,3 +155,10 @@ wish writhdeck-reconcile.tcl fileA.json fileB.json
 Pulls in only what `src/gui-reconcile.tcl` needs to run standalone: `state.tcl` (for `state-file-parse`/`state-file-write`), `config.tcl` + one scheme (`default`) + `common.tcl` (for `t`, theme colors, `::font_sm`) - no `gui.tcl`, `tui.tcl`, `analysis.tcl` or `subdirs.tcl` at all, so there is no browser or editor to fall back to. `src/boot-reconcile.tcl` takes exactly two positional file arguments (no `--reconcile` flag needed, unlike the flag on the full `writhdeck.tcl`) and always forces GUI mode - if `package require Tk` fails it prints an error and exits rather than trying a TUI fallback. `RECONCILE_LANGUAGES` (default `en fr`) controls which `src/i18n/*.tcl` files are bundled, unstripped (both `::i18n` and `::i18n_gui` blocks - the whole tool is GUI, unlike the CLI/jim/dos targets which strip the GUI-only block).
 
 The exact same `src/gui-reconcile.tcl` module (diff/merge logic and dialog) is shared between this standalone tool and the `--reconcile fileA fileB` flag baked into `writhdeck.tcl` (`GUI_RECONCILE=no` to exclude the latter) - see **Generated file structure** in `CLAUDE.md` and the "Portable state file" note in `CLAUDE.config.md`.
+
+## GitHub release
+
+`.github/workflows/release.yml`: pushing a tag `vYYYYMMDD` equal to `::version` in `src/boot.tcl` builds, runs `make test` and publishes a release with `writhdeck.tcl` and `writhdeck-cli-compact.tcl`.
+```sh
+git tag vYYYYMMDD && git push origin main vYYYYMMDD
+```
