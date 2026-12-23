@@ -850,6 +850,8 @@ proc ed-limit-width-cols {} {
 }
 
 proc ed-apply-main-width {t} {
+    # split view: .ed.t is unmanaged, packing it would add a third pane
+    if {[winfo exists .ed.pw]} return
     set cols    [ed-limit-width-cols]
     set _px_in  [expr {$::cfg_margin_width/3}]
     set _py_in  [expr {$::cfg_margin_height/3}]
@@ -1497,7 +1499,7 @@ proc load-file {path} {
 
     .ed.t edit reset
     .ed.t edit modified false
-    catch { .ed.pw.r.t edit reset; .ed.pw.r.t edit modified false }
+    if {!$::split_ws2_mode} { catch { .ed.pw.r.t edit reset; .ed.pw.r.t edit modified false } }
 
     .ed.t configure -undo 1
     .ed.t edit separator
@@ -1573,7 +1575,10 @@ proc save-as {} {
 # Pack the search/replace frame just above the status bar. When the status bar
 # is hidden (cfg_bar_show=0) .ed.bar is not managed, so anchor on .ed.sb instead.
 proc search-bar-pack {} {
-    if {[winfo manager .ed.bar] ne ""} {
+    if {[winfo exists .ed.pw] && [winfo manager .ed.bar] eq ""} {
+        # split view without status bar: the panes would squeeze it out
+        pack .ed.sf -before .ed.pw -side bottom -fill x
+    } elseif {[winfo manager .ed.bar] ne ""} {
         pack .ed.sf -before .ed.bar -side bottom -fill x
     } elseif {[winfo manager .ed.sb] ne ""} {
         pack .ed.sf -before .ed.sb -side bottom -fill x
@@ -1582,8 +1587,27 @@ proc search-bar-pack {} {
     }
 }
 
+# Text widget the search bar works on: the pane holding the focus, else the last
+# one searched if it still exists (the split may have been closed meanwhile).
+# The WS2 right pane is a separate document, so never assume .ed.t.
+proc search-target {} {
+    set panes [expr {$::split_mode ? {.ed.pw.l.t .ed.pw.r.t} : ".ed.t"}]
+    set f [focus]
+    if {$f in $panes} {
+        set new $f
+    } elseif {$::search_ed in $panes} {
+        set new $::search_ed
+    } else {
+        set new [active-ed]
+    }
+    if {$new ne $::search_ed && $::split_ws2_mode} {
+        catch { $::search_ed tag remove found 1.0 end }
+    }
+    set ::search_ed $new
+}
+
 proc search-open {} {
-    set ::search_ed [active-ed]
+    search-target
     set ::search_dir 1
     if {![winfo ismapped .ed.sf]} {
         search-bar-pack
@@ -1596,7 +1620,7 @@ proc search-open {} {
 }
 
 proc replace-open {} {
-    set ::search_ed [active-ed]
+    search-target
     set ::search_dir 1
     if {![winfo ismapped .ed.sf]} {
         search-bar-pack
@@ -1610,14 +1634,14 @@ proc replace-open {} {
 
 proc replace-one {} {
     if {$::search_term eq ""} return
-    set t $::search_ed
+    set t [search-target]
     set repl [.ed.sf.r.e get]
     set slen [string length $::search_term]
-    set pos [.ed.t search -nocase -exact -- $::search_term [$t index insert] end]
-    if {$pos eq ""} { set pos [.ed.t search -nocase -exact -- $::search_term 1.0 end] }
+    set pos [$t search -nocase -exact -- $::search_term [$t index insert] end]
+    if {$pos eq ""} { set pos [$t search -nocase -exact -- $::search_term 1.0 end] }
     if {$pos ne ""} {
-        .ed.t delete $pos "$pos + ${slen} chars"
-        .ed.t insert $pos $repl
+        $t delete $pos "$pos + ${slen} chars"
+        $t insert $pos $repl
         $t mark set insert "$pos + [string length $repl] chars"
         $t see insert
         set ::search_dir 1   ;# never land back inside the replacement
@@ -1627,13 +1651,14 @@ proc replace-one {} {
 
 proc replace-all {} {
     if {$::search_term eq ""} return
+    set t [search-target]
     set repl [.ed.sf.r.e get]
     set count 0; set pos 1.0
     while 1 {
-        set pos [.ed.t search -nocase -exact -count len -- $::search_term $pos end]
+        set pos [$t search -nocase -exact -count len -- $::search_term $pos end]
         if {$pos eq ""} break
-        .ed.t delete $pos "$pos + $len chars"
-        .ed.t insert $pos $repl
+        $t delete $pos "$pos + $len chars"
+        $t insert $pos $repl
         set pos "$pos + [string length $repl] chars"
         incr count
     }
@@ -1643,38 +1668,39 @@ proc replace-all {} {
 
 proc search-close {} {
     .ed.t tag remove found 1.0 end
+    catch { .ed.pw.r.t tag remove found 1.0 end }
     catch { pack forget .ed.sf }
-    catch { focus $::search_ed }
+    if {[catch { focus $::search_ed }]} { focus [active-ed] }
     set ::search_count ""
 }
 
 proc search-update {} {
-    set t $::search_ed
+    set t [search-target]
     set term [.ed.sf.e get]
-    .ed.t tag remove found 1.0 end
+    $t tag remove found 1.0 end
     set ::search_count ""
     if {$term eq ""} return
     set ::search_term $term
     set count 0; set pos 1.0; set len 1
     set cap 500
     while {$count < $cap} {
-        set pos [.ed.t search -nocase -forwards -count len -- $term $pos end]
+        set pos [$t search -nocase -forwards -count len -- $term $pos end]
         if {$pos eq ""} break
-        .ed.t tag add found $pos "$pos + $len chars"
+        $t tag add found $pos "$pos + $len chars"
         incr count; set pos "$pos + $len chars"
     }
-    .ed.t tag configure found -background "#5a3a00" -foreground "#ffdd88"
+    $t tag configure found -background "#5a3a00" -foreground "#ffdd88"
     set capped [expr {$count >= $cap}]
     set plural [expr {$count != 1 ? "s" : ""}]
     set ::search_count " $count match${plural}[expr {$capped ? {+} : {}}]"
     if {$::search_dir < 0} {
         # "+ 1 chars": keep a match starting at the cursor, so that the
         # KeyRelease events following a backward step do not move it again
-        set pos [.ed.t search -nocase -backwards -- $term "[$t index insert] + 1 chars" 1.0]
-        if {$pos eq ""} { set pos [.ed.t search -nocase -backwards -- $term end 1.0] }
+        set pos [$t search -nocase -backwards -- $term "[$t index insert] + 1 chars" 1.0]
+        if {$pos eq ""} { set pos [$t search -nocase -backwards -- $term end 1.0] }
     } else {
-        set pos [.ed.t search -nocase -forwards -- $term [$t index insert] end]
-        if {$pos eq ""} { set pos [.ed.t search -nocase -forwards -- $term 1.0 end] }
+        set pos [$t search -nocase -forwards -- $term [$t index insert] end]
+        if {$pos eq ""} { set pos [$t search -nocase -forwards -- $term 1.0 end] }
     }
     if {$pos ne ""} { $t mark set insert $pos; $t see insert }
 }
@@ -1689,28 +1715,24 @@ proc search-goto {pos} {
 proc search-next {} {
     set ::search_dir 1
     if {$::search_term eq ""} return
-    set t $::search_ed
-    set pos [.ed.t search -nocase -forwards -- $::search_term "[$t index insert] + 1 chars" end]
-    if {$pos eq ""} { set pos [.ed.t search -nocase -forwards -- $::search_term 1.0 end] }
+    set t [search-target]
+    set pos [$t search -nocase -forwards -- $::search_term "[$t index insert] + 1 chars" end]
+    if {$pos eq ""} { set pos [$t search -nocase -forwards -- $::search_term 1.0 end] }
     search-goto $pos
 }
 
 proc search-prev {} {
     set ::search_dir -1
     if {$::search_term eq ""} return
-    set t $::search_ed
-    set pos [.ed.t search -nocase -backwards -- $::search_term [$t index insert] 1.0]
-    if {$pos eq ""} { set pos [.ed.t search -nocase -backwards -- $::search_term end 1.0] }
+    set t [search-target]
+    set pos [$t search -nocase -backwards -- $::search_term [$t index insert] 1.0]
+    if {$pos eq ""} { set pos [$t search -nocase -backwards -- $::search_term end 1.0] }
     search-goto $pos
 }
 
 # Backward-search key pressed in the text: open the bar if needed, then step back
 proc search-back {} {
-    if {![winfo ismapped .ed.sf]} {
-        search-open
-    } else {
-        set ::search_ed [active-ed]
-    }
+    if {![winfo ismapped .ed.sf]} { search-open }
     search-prev
 }
 
@@ -1731,8 +1753,10 @@ proc close-editor {{force_browser 0}} {
         set _label [expr {$::scratchpad ? "scratchpad" : [file tail $::filename]}]
         set r [yesnocancel-dialog [t ed_save_before $_label]]
         if {$r eq "cancel"} return
-        if {$r eq "yes"}    save-file
+        if {$r eq "yes"}    { save-file; if {$::dirty} return }
     }
+    # without a browser to return to, closing quits: check the other workspace
+    if {!$::cfg_browser && !$force_browser && ![ws-check-inactive-dirty]} return
     if {$::filename ne ""} {
         daily-update [llength [regexp -all -inline {\S+} [[primary-ed] get 1.0 end-1c]]]
         lassign [split [[primary-ed] index insert] .] cy cx
@@ -1828,8 +1852,20 @@ proc apply-theme {} {
     if {[info procs toc-panel-theme] ne ""} { toc-panel-theme }
 }
 
+# Path to write an unnamed (or read-only) document to; "" = cancelled
+proc ask-save-path {dir} {
+    set name [string trim [input-dialog "Save as" "Save as:"]]
+    if {$name eq ""} { return "" }
+    if {[file extension $name] eq ""} { append name $::FILE_EXT }
+    set path [file join $dir $name]
+    if {[file exists $path] && [confirm-dialog "\"$name\" already exists. Overwrite?"] ne "yes"} { return "" }
+    return $path
+}
+
 proc ws-check-inactive-dirty {} {
     if {!$::ws_dual_mode} { return 1 }
+    # in split view the other workspace lives in the right pane widget
+    if {$::split_ws2_mode} { split-ws2-save-state }
     if {$::ws_n == 1} {
         set iws 2;  set ifn $::ws2_filename;  set isp $::ws2_scratchpad
         set idirty $::ws2_dirty;  set icontent $::ws2_content
@@ -1841,10 +1877,19 @@ proc ws-check-inactive-dirty {} {
     set _lbl [expr {$isp ? "scratchpad \[$iws\]" : "[file tail $ifn] \[$iws\]"}]
     set r [yesnocancel-dialog [t ed_save_before $_lbl]]
     if {$r eq "cancel"} { return 0 }
-    if {$r eq "yes" && $ifn ne "" && [file writable $ifn]} {
-        set fh [open $ifn w];  chan configure $fh -encoding utf-8
-        puts -nonewline $fh $icontent;  close $fh
-        if {$iws == 1} { set ::ws1_dirty 0 } else { set ::ws2_dirty 0 }
+    if {$r eq "yes"} {
+        set path $ifn
+        if {$path eq "" || ([file exists $path] && ![file writable $path])} {
+            set path [ask-save-path [expr {$ifn ne "" ? [file dirname $ifn] : $::DOCS_DIR_DEFAULT}]]
+            if {$path eq ""} { return 0 }
+        }
+        if {[catch {
+            set fh [open $path w];  chan configure $fh -encoding utf-8
+            puts -nonewline $fh $icontent;  close $fh
+        } err]} { set-msg $err; return 0 }
+        set ::ws${iws}_dirty 0
+        set ::ws${iws}_filename $path
+        set ::ws${iws}_scratchpad 0
     }
     return 1
 }
@@ -1854,7 +1899,7 @@ proc quit-app {} {
         set _label [expr {$::scratchpad ? "scratchpad" : [file tail $::filename]}]
         set r [yesnocancel-dialog [t ed_save_before $_label]]
         if {$r eq "cancel"} return
-        if {$r eq "yes"} save-file
+        if {$r eq "yes"} { save-file; if {$::dirty} return }
     }
     if {![ws-check-inactive-dirty]} return
     if {$::filename ne ""} {
@@ -1925,12 +1970,35 @@ bind .ed.sf.r.e <Tab>           { focus .ed.sf.e; break }
 bind .br.mid.lst <h>                  { help-dialog }
 bind .br.mid.lst <$::cfg_key_help>   { help-dialog }
 
+# Before another file replaces the right (WS2) or main document: offer to save
+# it. 0 = keep the current document.
+proc open-may-discard {ws2} {
+    if {$ws2} {
+        set other [expr {$::ws_n == 1 ? 2 : 1}]
+        set dirty [set ::ws${other}_dirty]
+        set fn    [set ::ws${other}_filename]
+    } else {
+        set dirty [expr {[winfo ismapped .ed] && $::dirty && ($::filename ne "" || $::scratchpad)}]
+        set fn    $::filename
+    }
+    if {!$dirty} { return 1 }
+    set r [yesnocancel-dialog [t ed_save_before [expr {$fn ne "" ? [file tail $fn] : "scratchpad"}]]]
+    if {$r eq "cancel"} { return 0 }
+    if {$r eq "no"} { return 1 }
+    if {$ws2} {
+        split-ws2-save
+        return [expr {![set ::ws${other}_dirty]}]
+    }
+    save-file
+    return [expr {!$::dirty}]
+}
+
 proc open-file-dialog {{initialdir ""}} {
     if {$::split_ws2_mode && [focus] eq ".ed.pw.r.t"} {
         set dir [expr {$::ws2_filename ne "" ? [file dirname $::ws2_filename] : $::DOCS_DIR_DEFAULT}]
         set path [tk_getOpenFile -initialdir $dir \
             -filetypes {{"Text files" {.txt}} {"All files" *}}]
-        if {$path ne ""} { split-ws2-load-file $path }
+        if {$path ne "" && [open-may-discard 1]} { split-ws2-load-file $path }
         return
     }
     if {$initialdir eq ""} {
@@ -1939,7 +2007,7 @@ proc open-file-dialog {{initialdir ""}} {
     set path [tk_getOpenFile \
         -initialdir $initialdir \
         -filetypes {{"Text files" {.txt}} {"All files" *}}]
-    if {$path ne ""} { show-editor $path }
+    if {$path ne "" && [open-may-discard 0]} { show-editor $path }
 }
 
 bind .br.mid.lst <Control-o> {
@@ -2593,7 +2661,7 @@ proc gui-handle-keypress {key} {
             return 1
         } elseif {$key eq "y" || $key eq "Y"} {
             if {[info procs synonyms-dialog] ne ""} {
-                set _t [primary-ed]
+                set _t [active-ed]
                 set _word [string trim [$_t get "insert wordstart" "insert wordend"]]
                 if {$_word ne ""} { synonyms-dialog $_word }
             }
@@ -2789,6 +2857,7 @@ proc autosave-start {} {
 proc autosave-tick {} {
     set ::autosave_schedule_id ""
     if {!$::cfg_autosave_enabled} return
+    if {$::split_ws2_mode} { split-ws2-save-state }
     do-autosave $::ws_n [[primary-ed] get 1.0 end-1c] $::filename
     if {$::ws_dual_mode} {
         if {$::ws_n == 1} {
@@ -2849,12 +2918,12 @@ proc help-dialog {} {
         incr height 4
     }
     if {$::filename ne ""} {
-        set txt [.ed.t get 1.0 end-1c]
+        set txt [[primary-ed] get 1.0 end-1c]
         set wc    [llength [regexp -all -inline {\S+} $txt]]
         set chars [string length $txt]
         set wc_nc [words-no-comments $txt]
         set today_wc [daily-today $wc]
-        set text_before_cursor [.ed.t get 1.0 insert]
+        set text_before_cursor [[primary-ed] get 1.0 insert]
         set wc_before [llength [regexp -all -inline {\S+} $text_before_cursor]]
         set cc_before [string length $text_before_cursor]
         set cursor_pct [format "%.2f" [expr {$wc > 0 ? $wc_before * 100.0 / $wc : 0}]]
@@ -3001,7 +3070,9 @@ proc typewriter-toggle {} {
         set _mh [expr {$::cfg_margin_height * ($::typewriter_mode ? 2 : 1)}]
         set _sp [expr {$::cfg_split_shrink_margin ? max(1,$::cfg_margin_width/2) : $::cfg_margin_width}]
         set _sp [expr {$_sp * ($::typewriter_mode ? 2 : 1)}]
-        if {[ed-limit-width-cols] eq ""} {
+        if {[winfo exists .ed.pw]} {
+            # split view: .ed.t is unmanaged, only the panes change
+        } elseif {[ed-limit-width-cols] eq ""} {
             catch { .ed.t configure -padx [expr {$_mw/3}] -pady [expr {$_mh/3}] }
             catch { pack configure .ed.t -padx [expr {$_mw - $_mw/3}] -pady [expr {$_mh - $_mh/3}] }
         } else {
@@ -3020,7 +3091,8 @@ proc typewriter-toggle {} {
             if {$::typewriter_mode} {
                 catch { pack forget .ed.bar }
             } else {
-                catch { pack .ed.bar -side bottom -fill x -before .ed.sb }
+                set _before [expr {[winfo exists .ed.pw] ? ".ed.pw" : ".ed.sb"}]
+                catch { pack .ed.bar -side bottom -fill x -before $_before }
             }
         }
     }

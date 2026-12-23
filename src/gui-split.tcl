@@ -104,7 +104,11 @@ if {!$::no_gui} {
         split-make-pane r $bg $fg $bg_bar $bg_sel $sp1 $sp2 $bg2
         .ed.pw add .ed.pw.l -stretch always
         .ed.pw add .ed.pw.r -stretch always
-        pack .ed.pw -fill both -expand 1 -before .ed.bar
+        if {[winfo manager .ed.bar] ne ""} {
+            pack .ed.pw -fill both -expand 1 -before .ed.bar
+        } else {
+            pack .ed.pw -fill both -expand 1
+        }
 
         .ed.pw.l.t mark set insert $cur
         .ed.pw.l.t see insert

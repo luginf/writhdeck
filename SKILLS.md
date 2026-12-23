@@ -301,7 +301,7 @@ Les fichiers de schemes se trouvent dans `src/schemes/` — un fichier `.tcl` pa
 - **Emoji** : non supportés en GUI (limitation Tk 8.6 / rendu couleur). TUI dépend du terminal.
 - **Font bold** : `font_weight` non exposé dans l'INI (retiré, ne fonctionnait pas de façon fiable). Utiliser le nom complet de la famille si la variante bold est enregistrée séparément.
 - **TUI Windows** : mode TUI bloqué explicitement (`stty` absent).
-- **Split TUI — undo et highlight non indépendants** : le volet droit partage l'undo stack du volet gauche et n'a pas de coloration syntaxique propre (contrairement au GUI).
+- **Split TUI - highlight non indépendant** : le volet droit n'a pas de coloration syntaxique propre (contrairement au GUI). L'undo est partagé seulement en split du même fichier ; avec WS2 chaque volet a le sien.
 
 ## Déjà implémenté (suite)
 

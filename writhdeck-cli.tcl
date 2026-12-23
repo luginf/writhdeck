@@ -6159,6 +6159,12 @@ proc tui-save-file {filepath lines} {
     puts -nonewline $fh "[join $lines \n]\n"; close $fh
 }
 
+# {readonly mtime} of a document path ("" = scratchpad)
+proc tui-file-state {fp} {
+    if {$fp eq "" || ![file exists $fp]} { return {0 0} }
+    return [list [expr {![file writable $fp]}] [file mtime $fp]]
+}
+
 # -- TUI Editor ----------------------------------------------------------------
 
 proc tui-cmd-menu {} {
@@ -6270,6 +6276,24 @@ proc tui-editor {filepath {init_state {}}} {
     set split_r_scroll 0; set split_r_dirty 0; set split_r_fp ""
     set split_r_vrows {}; set split_r_ish {}; set split_r_isd {}
     set split_r_layout {}; set split_r_prev_tw -1; set split_r_wrap_dirty 1
+    set split_r_undo {}; set split_r_redo {}; set split_r_readonly 0; set split_r_mtime 0
+    # puts the two panes' state back where the draw code expects it
+    set _unswap {
+            if {$_fswap == 2} {
+                foreach {_v _r} {lines split_r_lines  dirty split_r_dirty  filepath split_r_fp
+                        undo_stack split_r_undo  redo_stack split_r_redo
+                        readonly split_r_readonly  file_mtime_known split_r_mtime} {
+                    set _tmp [set $_v]; set $_v [set $_r]; set $_r $_tmp
+                }
+            }
+            foreach {_v _r} {cy split_r_cy  cx split_r_cx  vrows split_r_vrows  ish_cache split_r_ish  isd_cache split_r_isd  scroll_y split_r_scroll  layout_cache split_r_layout  tw tw_r} {
+                set _tmp [set $_v]; set $_v [set $_r]; set $_r $_tmp
+            }
+            if {$_fswap == 2} { set wc_dirty 1 }
+            if {$_fswap == 2 && $wrap_dirty}  { set split_r_wrap_dirty 1; set wrap_dirty 0 }
+            if {$_fswap == 2 && $dirty_line > 0} { set split_r_wrap_dirty 1; set dirty_line -1 }
+            if {$_fswap == 1 && $wrap_dirty}  { set split_r_wrap_dirty 1 }
+    }
     set _skip_draw 0
     set _last_bar_l ""; set _last_bar_c ""; set _last_bar_r ""
 
@@ -6665,7 +6689,9 @@ proc tui-editor {filepath {init_state {}}} {
         set _fswap 0
         if {$split && $split_focus == 2} {
             if {$split_ws2_mode} {
-                foreach {_v _r} {lines split_r_lines  dirty split_r_dirty  filepath split_r_fp} {
+                foreach {_v _r} {lines split_r_lines  dirty split_r_dirty  filepath split_r_fp
+                        undo_stack split_r_undo  redo_stack split_r_redo
+                        readonly split_r_readonly  file_mtime_known split_r_mtime} {
                     set _tmp [set $_v]; set $_v [set $_r]; set $_r $_tmp
                 }
             }
@@ -6698,6 +6724,15 @@ proc tui-editor {filepath {init_state {}}} {
                     set key ""; set rst 0; set clear_sel 0
                 }
             }
+        }
+
+        # Closing, returning to the browser or opening a file checks the current
+        # document, then the "inactive" one: with the WS2 pane focused, give the
+        # left document its place back first, or it would never be checked.
+        if {$_fswap == 2 && ($key eq $::cfg_tui_close || $key eq $::cfg_tui_open
+                || ($::tui_cmd_mode && ($key eq "q" || $key eq "b")))} {
+            eval $_unswap
+            set _fswap 0
         }
         switch -- $key {
             MOUSE {
@@ -6942,7 +6977,7 @@ proc tui-editor {filepath {init_state {}}} {
                     } else {
                         tui-save-file $filepath $lines
                         if {$wc_dirty} { tui-compute-wc }
-                        daily-update $wc_cached
+                        if {$_fswap != 2} { daily-update $wc_cached }
                         set file_mtime_known [file mtime $filepath]
                         cursor-put $filepath $cy $cx
                         set dirty 0; set message [t ed_saved]; set msg_time [clock seconds]
@@ -6975,7 +7010,7 @@ proc tui-editor {filepath {init_state {}}} {
                         set _rsl [expr {$_fswap==2 ? $lines : $split_r_lines}]
                         set _rsd [expr {$_fswap==2 ? $dirty : $split_r_dirty}]
                         set _rsf [expr {$_fswap==2 ? $filepath : $split_r_fp}]
-                        tui-split-save-right $split $::ws_n $_rsl $_rsd $_rsf
+                        tui-split-save-right [expr {$split && $split_ws2_mode}] $::ws_n $_rsl $_rsd $_rsf
                         lassign [tui-size] rows cols
                         if {$dirty} {
                             if {$readonly} {
@@ -6997,10 +7032,12 @@ proc tui-editor {filepath {init_state {}}} {
                                             tui-scratchpad-save $rows $cols lines filepath dirty
                                         } else {
                                             tui-save-file $filepath $lines
+                                            set dirty 0
                                         }
                                     }
+                                    if {!$dirty && $filepath ne ""} { set file_mtime_known [file mtime $filepath] }
                                     if {$filepath ne ""} { daily-update $wc_cached; cursor-put $filepath $cy $cx }
-                                    if {![tui-ws-check-inactive-dirty $rows $cols]} { set clear_sel 0 } else {
+                                    if {($r eq "yes" && $dirty) || ![tui-ws-check-inactive-dirty $rows $cols]} { set clear_sel 0 } else {
                                         set ::session_file ""; return
                                     }
                                 }
@@ -7015,7 +7052,7 @@ proc tui-editor {filepath {init_state {}}} {
                         lassign [tui-size] rows cols
                         if {$wc_dirty} { tui-compute-wc }
                         if {$filepath ne ""} {
-                            daily-update $wc_cached
+                            if {$_fswap != 2} { daily-update $wc_cached }
                             set _r [tui-stats-dialog $filepath $rows $cols]
                             if {$_r ne ""} { set message $_r; set msg_time [clock seconds] }
                         } else {
@@ -7072,7 +7109,7 @@ proc tui-editor {filepath {init_state {}}} {
                         set _rsl [expr {$_fswap==2 ? $lines : $split_r_lines}]
                         set _rsd [expr {$_fswap==2 ? $dirty : $split_r_dirty}]
                         set _rsf [expr {$_fswap==2 ? $filepath : $split_r_fp}]
-                        tui-split-save-right $split $::ws_n $_rsl $_rsd $_rsf
+                        tui-split-save-right [expr {$split && $split_ws2_mode}] $::ws_n $_rsl $_rsd $_rsf
                         lassign [tui-size] rows cols
                         if {$dirty} {
                             if {$readonly} {
@@ -7094,10 +7131,12 @@ proc tui-editor {filepath {init_state {}}} {
                                             tui-scratchpad-save $rows $cols lines filepath dirty
                                         } else {
                                             tui-save-file $filepath $lines
+                                            set dirty 0
                                         }
                                     }
+                                    if {!$dirty && $filepath ne ""} { set file_mtime_known [file mtime $filepath] }
                                     if {$filepath ne ""} { daily-update $wc_cached; cursor-put $filepath $cy $cx }
-                                    if {![tui-ws-check-inactive-dirty $rows $cols]} { set clear_sel 0 } else {
+                                    if {($r eq "yes" && $dirty) || ![tui-ws-check-inactive-dirty $rows $cols]} { set clear_sel 0 } else {
                                         set ::session_file ""; return
                                     }
                                 }
@@ -7125,7 +7164,7 @@ proc tui-editor {filepath {init_state {}}} {
                     set _rsl [expr {$_fswap==2 ? $lines : $split_r_lines}]
                     set _rsd [expr {$_fswap==2 ? $dirty : $split_r_dirty}]
                     set _rsf [expr {$_fswap==2 ? $filepath : $split_r_fp}]
-                    tui-split-save-right $split $::ws_n $_rsl $_rsd $_rsf
+                    tui-split-save-right [expr {$split && $split_ws2_mode}] $::ws_n $_rsl $_rsd $_rsf
                     lassign [tui-size] rows cols
                     if {$dirty} {
                         if {$readonly} {
@@ -7147,10 +7186,12 @@ proc tui-editor {filepath {init_state {}}} {
                                         tui-scratchpad-save $rows $cols lines filepath dirty
                                     } else {
                                         tui-save-file $filepath $lines
+                                        set dirty 0
                                     }
                                 }
+                                if {!$dirty && $filepath ne ""} { set file_mtime_known [file mtime $filepath] }
                                 if {$filepath ne ""} { daily-update $wc_cached; cursor-put $filepath $cy $cx }
-                                if {![tui-ws-check-inactive-dirty $rows $cols]} { set clear_sel 0 } else {
+                                if {($r eq "yes" && $dirty) || ![tui-ws-check-inactive-dirty $rows $cols]} { set clear_sel 0 } else {
                                     set ::session_file ""; return
                                 }
                             }
@@ -7167,13 +7208,22 @@ proc tui-editor {filepath {init_state {}}} {
                     set _picked [tui-open-dialog $rows $cols $_start]
                     puts -nonewline "\033\[2J\033\[H"; flush stdout
                     set wrap_dirty 1
+                    if {$_picked ne "" && $dirty && ($filepath eq "" || $readonly)} {
+                        set r [tui-yesnocancel [t ed_save_before_tui] $rows $cols]
+                        if {$r eq "yes"} { tui-scratchpad-save $rows $cols lines filepath dirty }
+                        if {$r eq "cancel" || ($r eq "yes" && $dirty)} {
+                            set _picked ""
+                        } elseif {$r eq "yes"} {
+                            set readonly 0
+                        }
+                    }
                     if {$_picked eq ""} {
                         set clear_sel 0
                     } else {
                         set _rsl [expr {$_fswap==2 ? $lines : $split_r_lines}]
                         set _rsd [expr {$_fswap==2 ? $dirty : $split_r_dirty}]
                         set _rsf [expr {$_fswap==2 ? $filepath : $split_r_fp}]
-                        tui-split-save-right $split $::ws_n $_rsl $_rsd $_rsf
+                        tui-split-save-right [expr {$split && $split_ws2_mode}] $::ws_n $_rsl $_rsd $_rsf
                         if {$filepath ne "" && !$readonly} { tui-save-file $filepath $lines; daily-update $wc_cached; cursor-put $filepath $cy $cx }
                         set ::session_file ""; set dirty 0
                         set ::tui_open_pick $_picked
@@ -7343,6 +7393,8 @@ proc tui-editor {filepath {init_state {}}} {
                             set split_r_fp $::ws1_filename; set split_r_dirty $::ws1_dirty; set _c $::ws1_content
                         }
                         set split_r_lines [expr {$_c ne "" ? [split $_c "\n"] : [list ""]}]
+                        set split_r_undo {}; set split_r_redo {}
+                        lassign [tui-file-state $split_r_fp] split_r_readonly split_r_mtime
                         if {$_fswap} {
                             set cy 1; set cx 0; set scroll_y 0
                         } else {
@@ -7352,14 +7404,14 @@ proc tui-editor {filepath {init_state {}}} {
                         set split_ws2_mode 1; set split_focus 1
                         set wrap_dirty 1; set prev_tw -1
                         puts -nonewline "\033\[2J"; flush stdout
-                        set clear_sel 0
+                        set clear_sel 1
                     } elseif {$split && $split_ws2_mode == 1} {
                         # F10 in WS2 split: cycle focus (like F4)
                         set split_focus [expr {$split_focus == 1 ? 2 : 1}]
-                        set clear_sel 0
+                        set clear_sel 1
                     } else {
                         # No split: normal workspace toggle
-                        tui-split-save-right $split $::ws_n $split_r_lines $split_r_dirty $split_r_fp
+                        tui-split-save-right [expr {$split && $split_ws2_mode}] $::ws_n $split_r_lines $split_r_dirty $split_r_fp
                         if {$filepath ne ""} { cursor-put $filepath $cy $cx }
                         set ::tui_ws_save [dict create \
                             filepath $filepath lines $lines cy $cy cx $cx dirty $dirty]
@@ -7396,17 +7448,19 @@ proc tui-editor {filepath {init_state {}}} {
                                 set _c $::ws1_content
                             }
                             set split_r_lines [expr {$_c ne "" ? [split $_c "\n"] : [list ""]}]
+                            set split_r_undo {}; set split_r_redo {}
+                            lassign [tui-file-state $split_r_fp] split_r_readonly split_r_mtime
                             set split_r_cy 1; set split_r_cx 0; set split_r_scroll 0
                             set split_r_wrap_dirty 1; set split_r_layout {}
                             set split_ws2_mode 1
                         }
                     }
                     puts -nonewline "\033\[2J"; flush stdout
-                    set clear_sel 0
+                    set clear_sel [expr {$split ? 0 : 1}]
                 } elseif {$split && $key eq $::cfg_tui_split_focus} {
                     # F4: toggle focus between left and right pane
                     set split_focus [expr {$split_focus == 1 ? 2 : 1}]
-                    set clear_sel 0
+                    set clear_sel 1
                 } elseif {[regexp {^F[0-9]+$} $key]} {                          ;# ignore unknown F-keys
                     set clear_sel 0
                 } elseif {$key eq ""} {                                          ;# timer tick, no key pressed
@@ -7421,17 +7475,7 @@ proc tui-editor {filepath {init_state {}}} {
             }
         }
         if {$_fswap} {
-            if {$_fswap == 2} {
-                foreach {_v _r} {lines split_r_lines  dirty split_r_dirty  filepath split_r_fp} {
-                    set _tmp [set $_v]; set $_v [set $_r]; set $_r $_tmp
-                }
-            }
-            foreach {_v _r} {cy split_r_cy  cx split_r_cx  vrows split_r_vrows  ish_cache split_r_ish  isd_cache split_r_isd  scroll_y split_r_scroll  layout_cache split_r_layout  tw tw_r} {
-                set _tmp [set $_v]; set $_v [set $_r]; set $_r $_tmp
-            }
-            if {$_fswap == 2 && $wrap_dirty}  { set split_r_wrap_dirty 1; set wrap_dirty 0 }
-            if {$_fswap == 2 && $dirty_line > 0} { set split_r_wrap_dirty 1; set dirty_line -1 }
-            if {$_fswap == 1 && $wrap_dirty}  { set split_r_wrap_dirty 1 }
+            eval $_unswap
         }
         if {$rst}       { set sticky -1 }
         if {$clear_sel} { set sel_anchor ""; set sel_sticky 0 }
@@ -7698,10 +7742,18 @@ proc tui-config-dialog {rows cols} {
 
 proc tui-split-save-right {split ws_n r_lines r_dirty r_fp} {
     if {!$split} return
-    if {$ws_n == 1} {
-        set ::ws2_content [join $r_lines "\n"]; set ::ws2_dirty $r_dirty; set ::ws2_filename $r_fp
-    } else {
-        set ::ws1_content [join $r_lines "\n"]; set ::ws1_dirty $r_dirty; set ::ws1_filename $r_fp
+    set iws [expr {$ws_n == 1 ? 2 : 1}]
+    set ::ws${iws}_content    [join $r_lines "\n"]
+    set ::ws${iws}_dirty      $r_dirty
+    set ::ws${iws}_filename   $r_fp
+    set ::ws${iws}_scratchpad [expr {$r_fp eq ""}]
+    # tui-ws-run reloads the other workspace from ::tui_ws_bg on F10
+    if {[info exists ::tui_ws_bg]} {
+        set cy 1; set cx 0
+        if {[dict get $::tui_ws_bg filepath] eq $r_fp} {
+            set cy [dict get $::tui_ws_bg cy]; set cx [dict get $::tui_ws_bg cx]
+        }
+        set ::tui_ws_bg [dict create filepath $r_fp lines $r_lines cy $cy cx $cx dirty $r_dirty]
     }
 }
 
@@ -7718,10 +7770,15 @@ proc tui-ws-check-inactive-dirty {rows cols} {
     set _name [expr {$isp ? "scratchpad \[$iws\]" : "[file tail $ifn] \[$iws\]"}]
     set r [tui-yesnocancel "$_name: [t ed_save_before_tui]" $rows $cols]
     if {$r eq "cancel"} { return 0 }
-    if {$r eq "yes" && $ifn ne ""} {
-        set fh [open $ifn w];  chan configure $fh -encoding utf-8
-        puts -nonewline $fh $icontent;  close $fh
-        if {$iws == 1} { set ::ws1_dirty 0 } else { set ::ws2_dirty 0 }
+    if {$r eq "yes"} {
+        if {$ifn eq "" || ([file exists $ifn] && ![file writable $ifn])} {
+            set ilines [split $icontent "\n"]; set ifp ""; set unsaved 1
+            tui-scratchpad-save $rows $cols ilines ifp unsaved
+            if {$unsaved} { return 0 }
+        } else {
+            tui-save-file $ifn [split $icontent "\n"]
+        }
+        set ::ws${iws}_dirty 0
     }
     return 1
 }
